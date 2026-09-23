@@ -219,6 +219,7 @@ pub struct MarketTapeStreamHealthSnapshot {
     pub uncommitted_events: u64,
     pub oldest_uncommitted_age_ms: Option<u64>,
     pub last_commit_latency_us: u64,
+    pub deadline_breaches: u64,
     pub sync_errors: u64,
     pub recovered_truncated_bytes: u64,
     pub external_gaps: u64,
@@ -1097,6 +1098,7 @@ struct StreamState {
     uncommitted_events: AtomicU64,
     oldest_uncommitted_epoch_ms: AtomicU64,
     last_commit_latency_us: AtomicU64,
+    deadline_breaches: AtomicU64,
     sync_errors: AtomicU64,
     recovered_truncated_bytes: AtomicU64,
     external_gaps: AtomicU64,
@@ -1186,6 +1188,7 @@ impl StreamState {
             uncommitted_events: AtomicU64::new(0),
             oldest_uncommitted_epoch_ms: AtomicU64::new(0),
             last_commit_latency_us: AtomicU64::new(0),
+            deadline_breaches: AtomicU64::new(0),
             sync_errors: AtomicU64::new(0),
             recovered_truncated_bytes: AtomicU64::new(scan.truncated_bytes),
             external_gaps: AtomicU64::new(0),
@@ -1371,6 +1374,7 @@ impl StreamState {
             uncommitted_events: self.uncommitted_events.load(Ordering::Acquire),
             oldest_uncommitted_age_ms: (oldest > 0).then(|| now_epoch_ms().saturating_sub(oldest)),
             last_commit_latency_us: self.last_commit_latency_us.load(Ordering::Acquire),
+            deadline_breaches: self.deadline_breaches.load(Ordering::Acquire),
             sync_errors: self.sync_errors.load(Ordering::Acquire),
             recovered_truncated_bytes: self.recovered_truncated_bytes.load(Ordering::Acquire),
             external_gaps: self.external_gaps.load(Ordering::Acquire),
@@ -1817,19 +1821,11 @@ fn commit_batch(
     let mut durable_sequence = state.durable_sequence.load(Ordering::Acquire);
     for command in batch {
         let WriterCommand::Append {
-            metadata,
-            payload,
-            queued_at,
-            ..
+            metadata, payload, ..
         } = command
         else {
             continue;
         };
-        ensure!(
-            queued_at.elapsed() <= state.settings.max_uncommitted_age,
-            "market tape uncommitted frame exceeded {}ms",
-            state.settings.max_uncommitted_age.as_millis()
-        );
         write_frame(file, metadata, payload.bytes())?;
         if let Some(sequence) = metadata.ingress_sequence {
             durable_sequence = durable_sequence.max(sequence);
@@ -1837,14 +1833,12 @@ fn commit_batch(
     }
     file.sync_data()
         .context("failed to sync market tape batch")?;
-    for command in batch {
-        if let WriterCommand::Append { queued_at, .. } = command {
-            ensure!(
-                queued_at.elapsed() <= state.settings.max_uncommitted_age,
-                "market tape commit exceeded maximum uncommitted age of {}ms",
-                state.settings.max_uncommitted_age.as_millis()
-            );
-        }
+    if batch.iter().any(|command| {
+        command
+            .queued_at()
+            .is_some_and(|queued_at| queued_at.elapsed() > state.settings.max_uncommitted_age)
+    }) {
+        state.deadline_breaches.fetch_add(1, Ordering::Relaxed);
     }
     let offset = file.stream_position()?;
     Ok((offset, durable_sequence))

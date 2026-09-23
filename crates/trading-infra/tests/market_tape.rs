@@ -198,19 +198,49 @@ async fn complete_frame_checksum_corruption_fails_closed_on_restart() {
 }
 
 #[tokio::test]
-async fn uncommitted_age_limit_fails_stream_closed_instead_of_releasing_data() {
+async fn uncommitted_age_deadline_degrades_without_losing_committed_frames() {
     let root = temp_root("commit-timeout");
     let mut tape_settings = settings(root.clone());
     tape_settings.commit_interval = Duration::from_millis(10);
     tape_settings.max_uncommitted_age = Duration::from_millis(1);
     let (set, guard) = MarketTapeSet::open(tape_settings, identity()).unwrap();
     let ingress = set.ingress(MarketFeedKind::Liquidation, "BTCUSDT").unwrap();
-    let generation = ingress.start_generation().await.unwrap_err();
-    assert!(format!("{generation:#}").contains("uncommitted"));
+    let mut reader = set
+        .reader(MarketFeedKind::Liquidation, "BTCUSDT")
+        .unwrap();
+    let generation = ingress.start_generation().await.unwrap();
+    let first = ingress
+        .append(
+            generation,
+            Utc::now(),
+            MarketFrameSourceV1::WebSocket,
+            RawMarketPayload::Text(b"late-first".to_vec()),
+        )
+        .await
+        .unwrap();
+    let second = ingress
+        .append(
+            generation,
+            Utc::now(),
+            MarketFrameSourceV1::WebSocket,
+            RawMarketPayload::Text(b"late-second".to_vec()),
+        )
+        .await
+        .unwrap();
+
+    let first_read = reader.next_committed().await.unwrap().unwrap();
+    let second_read = reader.next_committed().await.unwrap().unwrap();
+    assert_eq!(first_read.identity.as_ref(), Some(&first));
+    assert_eq!(second_read.identity.as_ref(), Some(&second));
+    reader.ack_consumed(&second).unwrap();
+    reader.flush_checkpoint().unwrap();
     let health = set.health_snapshot();
-    assert_eq!(health.streams[0].durable_sequence, 0);
-    assert!(health.streams[0].fatal_error.is_some());
-    drop(guard);
+    let stream = &health.streams[0];
+    assert_eq!(stream.received_sequence, 2);
+    assert_eq!(stream.durable_sequence, 2);
+    assert!(stream.deadline_breaches >= 1);
+    assert!(stream.fatal_error.is_none());
+    guard.shutdown().await.unwrap();
     fs::remove_dir_all(root).unwrap();
 }
 
