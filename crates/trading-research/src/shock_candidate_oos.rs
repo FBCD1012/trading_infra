@@ -17,8 +17,6 @@ use crate::shock_response::{
 pub const PROTOCOL: &str = "shock_candidate_future_oos.v3";
 pub const MULTI_SCALE_HORIZONS_MS: [i64; 8] =
     [3_000, 5_000, 8_000, 13_000, 21_000, 30_000, 45_000, 60_000];
-const TRAINING_SETTLEMENT_TARGET: usize = 1_000;
-const PROGRESS_BAR_WIDTH: usize = 28;
 const MARKET_SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -29,10 +27,21 @@ pub struct ProgressSnapshot {
     pub pending_settlements: usize,
     pub unavailable_settlements: usize,
     pub wall_settlements: usize,
+    pub wall_pending_settlements: usize,
+    pub wall_quarantined: usize,
+    pub trade_only_observations: usize,
     pub triggers: usize,
     pub market_spinner_index: usize,
     pub market_stalled_ms: Option<i64>,
+    pub supervisor: Option<SupervisorProgressSnapshot>,
     pub failed_retest: Option<FailedRetestProgressSnapshot>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SupervisorProgressSnapshot {
+    pub phase: String,
+    pub remaining_ms: Option<i64>,
+    pub blockers: Vec<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -47,6 +56,9 @@ pub struct FailedRetestProgressSnapshot {
     pub breakthroughs: usize,
     pub pending_settlements: usize,
     pub unavailable_settlements: usize,
+    pub qualified_joint: usize,
+    pub trade_baseline_only: usize,
+    pub quarantined: usize,
 }
 
 pub fn advance_market_spinner(
@@ -69,71 +81,62 @@ pub fn should_emit_progress(
     previous != Some(current)
 }
 
-fn progress_bar(completed: usize) -> (String, f64) {
-    let completed = completed.min(TRAINING_SETTLEMENT_TARGET);
-    let filled = ((completed * PROGRESS_BAR_WIDTH) + TRAINING_SETTLEMENT_TARGET / 2)
-        / TRAINING_SETTLEMENT_TARGET;
-    let bar = format!(
-        "{}{}",
-        "█".repeat(filled),
-        "░".repeat(PROGRESS_BAR_WIDTH - filled)
-    );
-    let percent = completed as f64 * 100.0 / TRAINING_SETTLEMENT_TARGET as f64;
-    (bar, percent)
-}
-
 pub fn progress_line(progress: &ProgressSnapshot) -> String {
-    let (flow_bar, flow_percent) = progress_bar(progress.settlements);
-    let (wall_bar, wall_percent) = progress_bar(progress.wall_settlements);
     let spinner = MARKET_SPINNER[progress.market_spinner_index % MARKET_SPINNER.len()];
     let market_state = progress.market_stalled_ms.map_or_else(
         || "流动".to_string(),
         |age_ms| format!("停滞{:.1}s", age_ms as f64 / 1_000.0),
     );
+    let (runtime_state, recovery, blockers) = progress.supervisor.as_ref().map_or_else(
+        || (progress.status.as_str(), "--".to_string(), "--".to_string()),
+        |supervisor| {
+            let recovery = supervisor
+                .remaining_ms
+                .map(|remaining| format!("{:.1}s", remaining.max(0) as f64 / 1_000.0))
+                .unwrap_or_else(|| "--".into());
+            let blockers = if supervisor.blockers.is_empty() {
+                "--".into()
+            } else {
+                supervisor.blockers.join(",")
+            };
+            (supervisor.phase.as_str(), recovery, blockers)
+        },
+    );
     let failed_retest = progress.failed_retest.as_ref().map_or_else(
         || "事件链  未启用".to_string(),
         |state| {
-            let (history_bar, history_percent) =
-                progress_bar(state.historical_settled_episodes);
-            let (live_bar, live_percent) = progress_bar(state.settled_episodes);
-            let total = state
-                .historical_settled_episodes
-                .saturating_add(state.settled_episodes);
             format!(
-                "V6历史重算 [{history_bar}] {}/{} {:.1}%\n\
-                 V6实时OOS  [{live_bar}] {}/{} {:.1}%\n\
-                 事件状态  合格事件{total} | 独立10m 历史{}+实时{} | 冲击{} | 活跃{} | 失败重测{} | 突破{} | 待结算{} | 不可用{}",
-                state.historical_settled_episodes,
-                TRAINING_SETTLEMENT_TARGET,
-                history_percent,
-                state.settled_episodes,
-                TRAINING_SETTLEMENT_TARGET,
-                live_percent,
-                state.historical_independent_ten_minute_episodes,
+                "V6联合OOS  合格{} | 成交旁路{} | 隔离{} | 独立10m {} | 待结算{}\n\
+                 历史参考   结算事件{} | 独立10m {}\n\
+                 事件状态   冲击{} | 活跃{} | 失败重测{} | 突破{} | 不可用{}",
+                state.qualified_joint,
+                state.trade_baseline_only,
+                state.quarantined,
                 state.independent_ten_minute_episodes,
+                state.pending_settlements,
+                state.historical_settled_episodes,
+                state.historical_independent_ten_minute_episodes,
                 state.seeded_episodes,
                 state.active_episodes,
                 state.failed_retests,
                 state.breakthroughs,
-                state.pending_settlements,
                 state.unavailable_settlements
             )
         },
     );
     format!(
-        "成交基线  [{flow_bar}] {}/{} {:.1}%\n\
-         Wall联合  [{wall_bar}] {}/{} {:.1}%\n\
+        "运行状态   {runtime_state} | 恢复倒计时 {recovery} | 阻断 {blockers}\n\
+         成交基线   有效{} | 待结算{} | 隔离{}\n\
+         Wall联合   有效{} | 待结算{} | 隔离{} | 成交旁路{}\n\
          {failed_retest}\n\
-         行情 {spinner} {market_state} | 观察{} | 待结算{} | 不可用结算{} | 反扫触发{} | {}",
+         行情 {spinner} {market_state} | 反扫触发{} | {}",
         progress.settlements,
-        TRAINING_SETTLEMENT_TARGET,
-        flow_percent,
-        progress.wall_settlements,
-        TRAINING_SETTLEMENT_TARGET,
-        wall_percent,
-        progress.observations,
         progress.pending_settlements,
         progress.unavailable_settlements,
+        progress.wall_settlements,
+        progress.wall_pending_settlements,
+        progress.wall_quarantined,
+        progress.trade_only_observations,
         progress.triggers,
         progress.status
     )
@@ -1016,9 +1019,13 @@ mod tests {
             pending_settlements: 0,
             unavailable_settlements: 0,
             wall_settlements: 0,
+            wall_pending_settlements: 0,
+            wall_quarantined: 0,
+            trade_only_observations: 0,
             triggers: 0,
             market_spinner_index: 0,
             market_stalled_ms: None,
+            supervisor: None,
             failed_retest: None,
         };
         let current = ProgressSnapshot {
@@ -1028,9 +1035,13 @@ mod tests {
             pending_settlements: 1,
             unavailable_settlements: 0,
             wall_settlements: 0,
+            wall_pending_settlements: 0,
+            wall_quarantined: 0,
+            trade_only_observations: 1,
             triggers: 0,
             market_spinner_index: 1,
             market_stalled_ms: None,
+            supervisor: None,
             failed_retest: None,
         };
         assert!(should_emit_progress(Some(&prior), &current));
@@ -1046,9 +1057,17 @@ mod tests {
             pending_settlements: 1,
             unavailable_settlements: 1,
             wall_settlements: 17,
+            wall_pending_settlements: 2,
+            wall_quarantined: 3,
+            trade_only_observations: 189,
             triggers: 4,
             market_spinner_index: 0,
             market_stalled_ms: None,
+            supervisor: Some(SupervisorProgressSnapshot {
+                phase: "COLLECTING".into(),
+                remaining_ms: None,
+                blockers: vec![],
+            }),
             failed_retest: Some(FailedRetestProgressSnapshot {
                 historical_settled_episodes: 876,
                 historical_independent_ten_minute_episodes: 61,
@@ -1060,25 +1079,26 @@ mod tests {
                 breakthroughs: 4,
                 pending_settlements: 5,
                 unavailable_settlements: 6,
+                qualified_joint: 120,
+                trade_baseline_only: 16,
+                quarantined: 6,
             }),
         };
         let line = progress_line(&progress);
         assert_eq!(
             line,
-            "成交基线  [██████░░░░░░░░░░░░░░░░░░░░░░] 209/1000 20.9%\nWall联合  [░░░░░░░░░░░░░░░░░░░░░░░░░░░░] 17/1000 1.7%\nV6历史重算 [█████████████████████████░░░] 876/1000 87.6%\nV6实时OOS  [████░░░░░░░░░░░░░░░░░░░░░░░░] 142/1000 14.2%\n事件状态  合格事件1018 | 独立10m 历史61+实时17 | 冲击211 | 活跃2 | 失败重测3 | 突破4 | 待结算5 | 不可用6\n行情 ⠋ 流动 | 观察211 | 待结算1 | 不可用结算1 | 反扫触发4 | COLLECTING"
+            "运行状态   COLLECTING | 恢复倒计时 -- | 阻断 --\n成交基线   有效209 | 待结算1 | 隔离1\nWall联合   有效17 | 待结算2 | 隔离3 | 成交旁路189\nV6联合OOS  合格120 | 成交旁路16 | 隔离6 | 独立10m 17 | 待结算5\n历史参考   结算事件876 | 独立10m 61\n事件状态   冲击211 | 活跃2 | 失败重测3 | 突破4 | 不可用6\n行情 ⠋ 流动 | 反扫触发4 | COLLECTING"
         );
-        assert!(line.contains("V6历史重算"));
-        assert!(line.contains("876/1000"));
-        assert!(line.contains("V6实时OOS"));
-        assert!(line.contains("142/1000"));
-        assert!(line.contains("合格事件1018"));
-        assert!(line.contains("独立10m 历史61+实时17"));
-        assert_eq!(line.lines().count(), 6);
+        assert!(line.contains("V6联合OOS"));
+        assert!(line.contains("合格120"));
+        assert!(line.contains("历史参考"));
+        assert!(line.contains("独立10m 17"));
+        assert_eq!(line.lines().count(), 7);
         assert!(!line.contains(['\r', '\x1b']));
     }
 
     #[test]
-    fn cli_progress_bar_clamps_visual_completion_but_keeps_real_count() {
+    fn cli_progress_uses_counts_without_claiming_training_completion() {
         let zero = progress_line(&ProgressSnapshot {
             status: "WARMING_UP".into(),
             observations: 0,
@@ -1086,14 +1106,18 @@ mod tests {
             pending_settlements: 0,
             unavailable_settlements: 0,
             wall_settlements: 0,
+            wall_pending_settlements: 0,
+            wall_quarantined: 0,
+            trade_only_observations: 0,
             triggers: 0,
             market_spinner_index: 0,
             market_stalled_ms: None,
+            supervisor: None,
             failed_retest: None,
         });
         assert_eq!(
             zero,
-            "成交基线  [░░░░░░░░░░░░░░░░░░░░░░░░░░░░] 0/1000 0.0%\nWall联合  [░░░░░░░░░░░░░░░░░░░░░░░░░░░░] 0/1000 0.0%\n事件链  未启用\n行情 ⠋ 流动 | 观察0 | 待结算0 | 不可用结算0 | 反扫触发0 | WARMING_UP"
+            "运行状态   WARMING_UP | 恢复倒计时 -- | 阻断 --\n成交基线   有效0 | 待结算0 | 隔离0\nWall联合   有效0 | 待结算0 | 隔离0 | 成交旁路0\n事件链  未启用\n行情 ⠋ 流动 | 反扫触发0 | WARMING_UP"
         );
 
         let beyond_target = progress_line(&ProgressSnapshot {
@@ -1103,15 +1127,20 @@ mod tests {
             pending_settlements: 1,
             unavailable_settlements: 0,
             wall_settlements: 1_050,
+            wall_pending_settlements: 1,
+            wall_quarantined: 2,
+            trade_only_observations: 152,
             triggers: 19,
             market_spinner_index: 4,
             market_stalled_ms: Some(2_300),
+            supervisor: None,
             failed_retest: None,
         });
         assert_eq!(
             beyond_target,
-            "成交基线  [████████████████████████████] 1204/1000 100.0%\nWall联合  [████████████████████████████] 1050/1000 100.0%\n事件链  未启用\n行情 ⠼ 停滞2.3s | 观察1205 | 待结算1 | 不可用结算0 | 反扫触发19 | COLLECTING"
+            "运行状态   COLLECTING | 恢复倒计时 -- | 阻断 --\n成交基线   有效1204 | 待结算1 | 隔离0\nWall联合   有效1050 | 待结算1 | 隔离2 | 成交旁路152\n事件链  未启用\n行情 ⠼ 停滞2.3s | 反扫触发19 | COLLECTING"
         );
+        assert!(!beyond_target.contains("/1000"));
     }
 
     #[test]
@@ -1141,17 +1170,21 @@ mod tests {
             pending_settlements: 1,
             unavailable_settlements: 1,
             wall_settlements: 17,
+            wall_pending_settlements: 2,
+            wall_quarantined: 3,
+            trade_only_observations: 189,
             triggers: 4,
             market_spinner_index: 0,
             market_stalled_ms: None,
+            supervisor: None,
             failed_retest: None,
         };
         let first = terminal_progress_frame(&progress, false);
-        assert!(first.starts_with("\r\x1b[2K成交基线"));
+        assert!(first.starts_with("\r\x1b[2K运行状态"));
         assert_eq!(first.matches("\x1b[1A").count(), 0);
 
         let replacement = terminal_progress_frame(&progress, true);
-        assert_eq!(replacement.matches("\x1b[1A").count(), 3);
+        assert_eq!(replacement.matches("\x1b[1A").count(), 4);
         assert!(replacement.ends_with("COLLECTING"));
     }
 
@@ -1164,9 +1197,13 @@ mod tests {
             pending_settlements: 1,
             unavailable_settlements: 1,
             wall_settlements: 17,
+            wall_pending_settlements: 2,
+            wall_quarantined: 3,
+            trade_only_observations: 189,
             triggers: 4,
             market_spinner_index: 0,
             market_stalled_ms: None,
+            supervisor: None,
             failed_retest: Some(FailedRetestProgressSnapshot {
                 historical_settled_episodes: 876,
                 historical_independent_ten_minute_episodes: 61,
@@ -1178,11 +1215,14 @@ mod tests {
                 breakthroughs: 4,
                 pending_settlements: 5,
                 unavailable_settlements: 6,
+                qualified_joint: 120,
+                trade_baseline_only: 16,
+                quarantined: 6,
             }),
         };
 
         let replacement = terminal_progress_frame(&progress, true);
-        assert_eq!(replacement.matches("\x1b[1A").count(), 5);
+        assert_eq!(replacement.matches("\x1b[1A").count(), 6);
     }
 
     #[test]

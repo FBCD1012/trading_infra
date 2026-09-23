@@ -55,9 +55,9 @@ fn main() -> Result<()> {
             ..SupervisorPolicy::default()
         },
     );
-    atomic_json::write_pretty_durable(&args.state_path, &state)?;
+    atomic_json::write_compact(&args.state_path, &state)?;
     if let Some(path) = &args.output_path {
-        atomic_json::write_pretty(path, &state)?;
+        atomic_json::write_compact(path, &state)?;
     }
     println!("{}", serde_json::to_string(&state)?);
     Ok(())
@@ -76,15 +76,16 @@ fn fetch_json(client: &reqwest::blocking::Client, url: &str) -> Result<Value> {
 
 fn load_state(path: &PathBuf, session_id: &str, now_ms: i64) -> Result<SupervisorState> {
     match fs::read(path) {
-        Ok(bytes) => {
-            let state: SupervisorState = serde_json::from_slice(&bytes)
-                .with_context(|| format!("parse supervisor state {}", path.display()))?;
-            if state.session_id == session_id {
+        Ok(bytes) => match serde_json::from_slice::<SupervisorState>(&bytes) {
+            Ok(state)
+                if state.protocol
+                    == trading_research::shock_oos_supervisor::SUPERVISOR_PROTOCOL
+                    && state.session_id == session_id =>
+            {
                 Ok(state)
-            } else {
-                Ok(SupervisorState::new(session_id, now_ms))
             }
-        }
+            Ok(_) | Err(_) => Ok(SupervisorState::new(session_id, now_ms)),
+        },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             Ok(SupervisorState::new(session_id, now_ms))
         }

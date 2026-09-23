@@ -40,11 +40,14 @@ use trading_research::{
     raw_joint_model::sha,
     shock_candidate_oos::{
         FailedRetestProgressSnapshot, PROTOCOL, ProgressSnapshot, ShockObservation,
-        ShockSettlement, advance_market_spinner, build_dynamic_wall_frame, evaluate_phase,
-        progress_line, settle_observation, should_emit_progress, terminal_progress_clear_for,
-        terminal_progress_frame,
+        ShockSettlement, SupervisorProgressSnapshot, advance_market_spinner,
+        build_dynamic_wall_frame, evaluate_phase, progress_line, settle_observation,
+        should_emit_progress, terminal_progress_clear_for, terminal_progress_frame,
     },
-    shock_oos_quality::{ShockOosQualityLedger, classify_failed_retest_checkpoint},
+    shock_oos_quality::{
+        SampleEligibility, ShockOosQualityLedger, classify_failed_retest_checkpoint,
+    },
+    shock_oos_supervisor::{SupervisorPhase, SupervisorPolicy, SupervisorState},
     shock_response::{FrozenShockCandidate, TradeEvent},
 };
 
@@ -72,6 +75,8 @@ struct Args {
     wall_url: String,
     #[arg(long, default_value_t = 250)]
     interval_ms: u64,
+    #[arg(long)]
+    supervisor_status_path: Option<PathBuf>,
     #[arg(long)]
     validate_only: bool,
 }
@@ -395,7 +400,11 @@ impl FailedRetestRuntimeV1 {
 
     fn settle_due(&mut self, events: &[TradeEvent], now_ms: i64) -> Result<()> {
         for checkpoint in self.checkpoints.clone() {
-            if self.settled_ids.contains(&checkpoint.checkpoint_id) {
+            if self.settled_ids.contains(&checkpoint.checkpoint_id)
+                || self
+                    .attempted_settlements
+                    .contains(&checkpoint.checkpoint_id)
+            {
                 continue;
             }
             let target_ms = checkpoint.observed_at_ms + WINDOW_MS;
@@ -432,9 +441,63 @@ impl FailedRetestRuntimeV1 {
         Ok(())
     }
 
+    fn invalidate_pending_settlements(&mut self, now_ms: i64, reason: &str) -> Result<()> {
+        self.terminate_active(now_ms, reason)?;
+        for checkpoint in self.checkpoints.clone() {
+            if self.settled_ids.contains(&checkpoint.checkpoint_id)
+                || !self
+                    .attempted_settlements
+                    .insert(checkpoint.checkpoint_id.clone())
+            {
+                continue;
+            }
+            let rejection = FailedRetestRejectionV1 {
+                rejection_id: format!("{}:{reason}", checkpoint.checkpoint_id),
+                episode_id: Some(checkpoint.episode_id.clone()),
+                recorded_at_ms: now_ms,
+                last_state: Some(checkpoint.state),
+                reason: reason.into(),
+                actionable: false,
+            };
+            self.ledger.append_rejection(&rejection)?;
+            self.rejections.push(rejection);
+        }
+        Ok(())
+    }
+
     fn progress(&self) -> FailedRetestProgressSnapshot {
         let unavailable_ids =
             failed_retest_unavailable_checkpoint_ids(&self.checkpoints, &self.rejections);
+        let qualified_settlements = self
+            .settlements
+            .iter()
+            .filter(|row| {
+                self.quality_ledger
+                    .eligibility_for_record(&row.checkpoint_id)
+                    == Some(SampleEligibility::QualifiedJoint)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let trade_only_settlements = self
+            .settlements
+            .iter()
+            .filter(|row| {
+                self.quality_ledger
+                    .eligibility_for_record(&row.checkpoint_id)
+                    == Some(SampleEligibility::TradeBaselineOnly)
+            })
+            .count();
+        let quarantined = self
+            .checkpoints
+            .iter()
+            .filter(|row| {
+                unavailable_ids.contains(&row.checkpoint_id)
+                    || self
+                        .quality_ledger
+                        .eligibility_for_record(&row.checkpoint_id)
+                        == Some(SampleEligibility::Quarantined)
+            })
+            .count();
         FailedRetestProgressSnapshot {
             historical_settled_episodes: self.historical_settled_episodes,
             historical_independent_ten_minute_episodes: self
@@ -443,7 +506,7 @@ impl FailedRetestRuntimeV1 {
             settled_episodes: independent_settled_episode_count(&self.settlements),
             independent_ten_minute_episodes: failed_retest_non_overlapping_settled_episode_count(
                 &self.episodes,
-                &self.settlements,
+                &qualified_settlements,
             ),
             active_episodes: self.registry.len(),
             failed_retests: self
@@ -465,6 +528,9 @@ impl FailedRetestRuntimeV1 {
                 })
                 .count(),
             unavailable_settlements: unavailable_ids.len(),
+            qualified_joint: qualified_settlements.len(),
+            trade_baseline_only: trade_only_settlements,
+            quarantined,
         }
     }
 
@@ -527,7 +593,7 @@ fn summarize_rejections(rows: &[ShockRejectionV1]) -> RejectionSummary {
             .unique_by_reason
             .entry(row.reason.clone())
             .or_default() += 1;
-        if row.reason == "SETTLEMENT_DEADLINE_MISSED" {
+        if is_terminal_settlement_rejection(&row.reason) {
             summary
                 .unavailable_settlement_ids
                 .insert(row.event_id.clone());
@@ -536,10 +602,17 @@ fn summarize_rejections(rows: &[ShockRejectionV1]) -> RejectionSummary {
     summary
 }
 
+fn is_terminal_settlement_rejection(reason: &str) -> bool {
+    matches!(
+        reason,
+        "SETTLEMENT_DEADLINE_MISSED" | "SUPERVISOR_QUALITY_INTERRUPTED"
+    )
+}
+
 fn restore_attempted_rejections(rows: &[ShockRejectionV1]) -> BTreeSet<String> {
     rows.iter()
         .map(|row| {
-            if row.reason == "SETTLEMENT_DEADLINE_MISSED" {
+            if is_terminal_settlement_rejection(&row.reason) {
                 format!("settlement:{}", row.event_id)
             } else {
                 row.event_id.clone()
@@ -660,6 +733,52 @@ fn write_report(
     Ok(())
 }
 
+fn supervisor_admission(
+    path: Option<&Path>,
+    session_id: &str,
+    now_ms: i64,
+) -> (bool, Option<SupervisorProgressSnapshot>) {
+    let Some(path) = path else {
+        return (true, None);
+    };
+    let state = match atomic_json::read::<SupervisorState>(path) {
+        Ok(state) => state,
+        Err(_) => {
+            return (
+                false,
+                Some(SupervisorProgressSnapshot {
+                    phase: "PAUSED".into(),
+                    remaining_ms: None,
+                    blockers: vec!["SUPERVISOR_STATUS_UNAVAILABLE".into()],
+                }),
+            );
+        }
+    };
+    let fresh = state.session_id == session_id
+        && now_ms.saturating_sub(state.last_observed_at_ms) <= 3_000
+        && state.last_observed_at_ms <= now_ms.saturating_add(1_000);
+    let mut blockers = state.blockers.clone();
+    if state.session_id != session_id {
+        blockers.push("SUPERVISOR_SESSION_MISMATCH".into());
+    } else if !fresh {
+        blockers.push("SUPERVISOR_STATUS_STALE".into());
+    }
+    blockers.sort();
+    blockers.dedup();
+    let admission = fresh
+        && state.phase == SupervisorPhase::Collecting
+        && state.oos_should_run
+        && state.accept_new_events;
+    (
+        admission,
+        Some(SupervisorProgressSnapshot {
+            phase: state.phase.as_str().into(),
+            remaining_ms: state.recovery_remaining_ms(now_ms, &SupervisorPolicy::default()),
+            blockers,
+        }),
+    )
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
     ensure!(
@@ -756,6 +875,8 @@ fn main() -> Result<()> {
     let started_ms = chrono::Utc::now().timestamp_millis();
     let mut observed_from_ms = started_ms;
     let mut connection_identity: Option<(i64, Option<String>)> = None;
+    let supervisor_session_id = std::env::var("TRADING_SESSION_ID").unwrap_or_default();
+    let mut admission_was_open = args.supervisor_status_path.is_none();
     let client =
         PathStructureLiquidityClient::new(args.liquidity_url, Duration::from_millis(1_500))?;
     let wall_client = LiquidityWallV2Client::new(args.wall_url, Duration::from_millis(100))?;
@@ -780,6 +901,75 @@ fn main() -> Result<()> {
     let mut wall_unavailable_emitted = false;
     while !stopped.load(Ordering::Relaxed) {
         let now = chrono::Utc::now().timestamp_millis();
+        let (admission_open, current_supervisor) = supervisor_admission(
+            args.supervisor_status_path.as_deref(),
+            &supervisor_session_id,
+            now,
+        );
+        let supervisor_progress = current_supervisor;
+        if !admission_open {
+            if admission_was_open {
+                if let Some(runtime) = failed_retest_runtime.as_mut() {
+                    runtime
+                        .invalidate_pending_settlements(now, "SUPERVISOR_QUALITY_INTERRUPTED")?;
+                }
+                let rejected_ids = restore_attempted_rejections(&rejection_rows);
+                for observation in &observations {
+                    let settlement_id = format!("settlement:{}", observation.event_id);
+                    if settled_ids.contains(&observation.event_id)
+                        || rejected_ids.contains(&settlement_id)
+                    {
+                        continue;
+                    }
+                    let rejection = ShockRejectionV1 {
+                        event_id: observation.event_id.clone(),
+                        recorded_at_ms: now,
+                        reason: "SUPERVISOR_QUALITY_INTERRUPTED".into(),
+                        actionable: false,
+                    };
+                    append_jsonl(&rejection_path, &rejection)?;
+                    attempted.insert(settlement_id);
+                    rejection_rows.push(rejection);
+                }
+                trades.clear();
+                wall_snapshots.clear();
+                connection_identity = None;
+                last_market_trade_id = None;
+                observed_from_ms = now;
+            }
+            admission_was_open = false;
+            thread::sleep(Duration::from_millis(args.interval_ms));
+            continue;
+        }
+        if !admission_was_open {
+            if let Some(runtime) = failed_retest_runtime.as_mut() {
+                runtime.invalidate_pending_settlements(now, "SUPERVISOR_QUALITY_INTERRUPTED")?;
+            }
+            let rejected_ids = restore_attempted_rejections(&rejection_rows);
+            for observation in &observations {
+                let settlement_id = format!("settlement:{}", observation.event_id);
+                if settled_ids.contains(&observation.event_id)
+                    || rejected_ids.contains(&settlement_id)
+                {
+                    continue;
+                }
+                let rejection = ShockRejectionV1 {
+                    event_id: observation.event_id.clone(),
+                    recorded_at_ms: now,
+                    reason: "SUPERVISOR_QUALITY_INTERRUPTED".into(),
+                    actionable: false,
+                };
+                append_jsonl(&rejection_path, &rejection)?;
+                attempted.insert(settlement_id);
+                rejection_rows.push(rejection);
+            }
+            trades.clear();
+            wall_snapshots.clear();
+            connection_identity = None;
+            last_market_trade_id = None;
+            observed_from_ms = now;
+        }
+        admission_was_open = true;
         let facts = match client.fetch_fresh(now, DEADLINE_MS) {
             Ok(facts) => facts,
             Err(error) => {
@@ -968,7 +1158,10 @@ fn main() -> Result<()> {
             runtime.write_report()?;
         }
         for observation in observations.clone() {
-            if settled_ids.contains(&observation.event_id) || now < observation.target_ms + 1_000 {
+            if settled_ids.contains(&observation.event_id)
+                || attempted.contains(&format!("settlement:{}", observation.event_id))
+                || now < observation.target_ms + 1_000
+            {
                 continue;
             }
             if now <= observation.target_ms + DEADLINE_MS {
@@ -1007,22 +1200,35 @@ fn main() -> Result<()> {
         let rejection_summary = summarize_rejections(&rejection_rows);
         let (pending_settlements, unavailable_settlements) =
             settlement_status(&observed_ids, &settled_ids, &rejection_summary);
+        let wall_observation_ids = observations
+            .iter()
+            .filter(|observation| observation.dynamic_wall.is_some())
+            .map(|observation| observation.event_id.clone())
+            .collect::<BTreeSet<_>>();
+        let wall_settlements = wall_observation_ids.intersection(&settled_ids).count();
+        let wall_quarantined = wall_observation_ids
+            .intersection(&rejection_summary.unavailable_settlement_ids)
+            .count();
+        let wall_pending_settlements = wall_observation_ids
+            .len()
+            .saturating_sub(wall_settlements)
+            .saturating_sub(wall_quarantined);
         let progress = ProgressSnapshot {
             status: status.into(),
             observations: observations.len(),
             settlements: settlements.len(),
             pending_settlements,
             unavailable_settlements,
-            wall_settlements: observations
-                .iter()
-                .filter(|observation| {
-                    observation.dynamic_wall.is_some()
-                        && settled_ids.contains(&observation.event_id)
-                })
-                .count(),
+            wall_settlements,
+            wall_pending_settlements,
+            wall_quarantined,
+            trade_only_observations: observations
+                .len()
+                .saturating_sub(wall_observation_ids.len()),
             triggers: observations.iter().filter(|row| row.triggered).count(),
             market_spinner_index,
             market_stalled_ms,
+            supervisor: supervisor_progress.clone(),
             failed_retest: failed_retest_runtime
                 .as_ref()
                 .map(FailedRetestRuntimeV1::progress),
@@ -1074,6 +1280,55 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
 
+    fn supervisor_path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "shock-oos-supervisor-{name}-{}-{}.json",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ))
+    }
+
+    #[test]
+    fn supervisor_status_is_fail_closed_on_stale_or_wrong_session() {
+        let path = supervisor_path("admission");
+        let mut state = SupervisorState::new("session-a", 10_000);
+        state.phase = SupervisorPhase::Collecting;
+        state.oos_should_run = true;
+        state.accept_new_events = true;
+        state.blockers.clear();
+        atomic_json::write_compact(&path, &state).unwrap();
+
+        let (accepted, _) = supervisor_admission(Some(&path), "session-a", 12_000);
+        assert!(accepted);
+        state.phase = SupervisorPhase::DegradedGrace;
+        state.accept_new_events = false;
+        state.blockers = vec!["DEPTH_UNAVAILABLE".into()];
+        atomic_json::write_compact(&path, &state).unwrap();
+        let (degraded, _) = supervisor_admission(Some(&path), "session-a", 12_000);
+        assert!(!degraded, "grace may drain but must not freeze new events");
+        state.phase = SupervisorPhase::Collecting;
+        state.accept_new_events = true;
+        state.blockers.clear();
+        atomic_json::write_compact(&path, &state).unwrap();
+        let (stale, progress) = supervisor_admission(Some(&path), "session-a", 14_001);
+        assert!(!stale);
+        assert!(
+            progress
+                .unwrap()
+                .blockers
+                .contains(&"SUPERVISOR_STATUS_STALE".into())
+        );
+        let (wrong_session, progress) = supervisor_admission(Some(&path), "session-b", 12_000);
+        assert!(!wrong_session);
+        assert!(
+            progress
+                .unwrap()
+                .blockers
+                .contains(&"SUPERVISOR_SESSION_MISMATCH".into())
+        );
+        fs::remove_file(path).ok();
+    }
+
     fn rejection(event_id: &str, reason: &str) -> ShockRejectionV1 {
         ShockRejectionV1 {
             event_id: event_id.into(),
@@ -1089,20 +1344,22 @@ mod tests {
             rejection("event-a", "SETTLEMENT_DEADLINE_MISSED"),
             rejection("event-a", "SETTLEMENT_DEADLINE_MISSED"),
             rejection("event-b", "PHASE_DEADLINE_MISSED"),
+            rejection("event-c", "SUPERVISOR_QUALITY_INTERRUPTED"),
         ];
         let summary = summarize_rejections(&rows);
-        assert_eq!(summary.raw_rows, 3);
+        assert_eq!(summary.raw_rows, 4);
         assert_eq!(summary.unique_by_reason["SETTLEMENT_DEADLINE_MISSED"], 1);
         assert_eq!(summary.unique_by_reason["PHASE_DEADLINE_MISSED"], 1);
-        assert_eq!(summary.unavailable_settlement_ids.len(), 1);
+        assert_eq!(summary.unavailable_settlement_ids.len(), 2);
 
         let attempted = restore_attempted_rejections(&rows);
         assert!(attempted.contains("settlement:event-a"));
         assert!(attempted.contains("event-b"));
+        assert!(attempted.contains("settlement:event-c"));
 
         let observed = BTreeSet::from(["event-a".to_string(), "event-c".to_string()]);
         let settled = BTreeSet::new();
-        assert_eq!(settlement_status(&observed, &settled, &summary), (1, 1));
+        assert_eq!(settlement_status(&observed, &settled, &summary), (0, 2));
     }
 
     fn settlement(checkpoint_id: &str, episode_id: &str) -> FailedRetestSettlementV1 {

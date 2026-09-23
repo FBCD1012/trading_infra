@@ -75,6 +75,7 @@ OOS_ARGS=(
   --failed-retest-thresholds "$FAILED_RETEST_THRESHOLDS"
   --failed-retest-output-dir "$FAILED_RETEST_OUTPUT_DIR"
   --failed-retest-history-report "$FAILED_RETEST_HISTORY_REPORT"
+  --supervisor-status-path "$SHOCK_OOS_SUPERVISOR_STATUS"
 )
 "$OOS_BINARY" "${OOS_ARGS[@]}" --validate-only
 
@@ -88,14 +89,18 @@ source_endpoint_available() {
   curl --silent --show-error --fail --max-time 3 "$SHOCK_OOS_LIQUIDITY_HEALTH_URL" >/dev/null 2>&1
 }
 
-if source_endpoint_available; then
-  printf '[复用] 已有行情与Raw Tape事实源\n'
-else
+start_owned_liquidity() {
   mkdir -p "$(dirname "$UPSTREAM_LOG")"
   TRADING_RUNTIME_ROOT="$RUNTIME_ROOT" BINANCE_REST_GATEWAY_URL="$BINANCE_REST_GATEWAY_URL" BINANCE_REST_CALLER_ID="shock-oos-liquidity" \
     "$LIQUIDITY_BINARY" liquidity-serve --config "$CONFIG_PATH" --bind "$BIND_ADDR" --interval-ms 500 >"$UPSTREAM_LOG" 2>&1 &
   LIQUIDITY_PID=$!; LIQUIDITY_OWNED=1
   printf '[启动] 五流行情与Raw Tape事实源 · pid=%s\n' "$LIQUIDITY_PID"
+}
+
+if source_endpoint_available; then
+  printf '[复用] 已有行情与Raw Tape事实源\n'
+else
+  start_owned_liquidity
 fi
 
 waited=0
@@ -107,27 +112,45 @@ until source_endpoint_available; do
 done
 
 mkdir -p "$SHOCK_OOS_SUPERVISOR_DIR"
-last_phase=""; last_blockers=""
+last_phase=""; last_blockers=""; gate_line_open=0; probe_failures=0; liquidity_restart_attempt=0
 while true; do
   if ((LIQUIDITY_OWNED == 1)) && ! process_is_running "$LIQUIDITY_PID"; then
-    printf '[失败] 行情与Raw Tape进程退出，无法自动恢复 · 查看 %s\n' "$UPSTREAM_LOG" >&2
-    exit 1
+    restart_delay=$((5 << liquidity_restart_attempt))
+    ((restart_delay <= 60)) || restart_delay=60
+    if ((liquidity_restart_attempt < 4)); then
+      liquidity_restart_attempt=$((liquidity_restart_attempt + 1))
+    fi
+    printf '[恢复] 行情与Raw Tape进程退出 · %ss后自动重启 · 查看 %s\n' "$restart_delay" "$UPSTREAM_LOG" >&2
+    interruptible_sleep "$restart_delay"
+    start_owned_liquidity
+    continue
   fi
   state_json="$(shock_oos_probe 2>/dev/null || true)"
   if [[ -z "$state_json" ]]; then
-    phase="PAUSED"; should_run=0; blockers="HEALTH_PROBE_FAILED"
+    probe_failures=$((probe_failures + 1))
+    phase="PROBE_GRACE"; blockers="HEALTH_PROBE_FAILED"
+    if ((probe_failures <= 4)) && [[ -n "$OOS_PID" ]] && process_is_running "$OOS_PID"; then
+      should_run=1
+    else
+      should_run=0
+      phase="PAUSED"
+    fi
   else
+    probe_failures=0
     phase="$(printf '%s' "$state_json" | shock_oos_state_field phase)"
+    if [[ "$phase" == "COLLECTING" ]]; then liquidity_restart_attempt=0; fi
     should_run="$(printf '%s' "$state_json" | shock_oos_state_bool oos_should_run)"
     blockers="$(printf '%s' "$state_json" | shock_oos_state_blockers)"
   fi
 
   if [[ "$phase" != "$last_phase" || "$blockers" != "$last_blockers" ]]; then
+    if ((gate_line_open == 1)); then printf '\r\033[2K\n'; gate_line_open=0; fi
     printf '[门禁] %-24s | %s\n' "$phase" "${blockers:-FULL_GRADE}"
     last_phase="$phase"; last_blockers="$blockers"
   fi
 
   if [[ "$should_run" == "1" ]]; then
+    if ((gate_line_open == 1)); then printf '\r\033[2K'; gate_line_open=0; fi
     if [[ -z "$OOS_PID" ]] || ! process_is_running "$OOS_PID"; then
       "$OOS_BINARY" "${OOS_ARGS[@]}" --liquidity-url "$SNAPSHOT_URL" &
       OOS_PID=$!
@@ -137,6 +160,11 @@ while true; do
     printf '[暂停] 联合OOS停止派生样本；五流Raw Tape继续采集\n'
     stop_process_tree "$OOS_PID" 15
     OOS_PID=""
+  fi
+  if [[ "$should_run" != "1" && -t 1 && -n "$state_json" ]]; then
+    gate_line="$(printf '%s' "$state_json" | shock_oos_gate_line)"
+    printf '\r\033[2K%s' "$gate_line"
+    gate_line_open=1
   fi
   interruptible_sleep 1
 done

@@ -19,6 +19,19 @@ pub enum SupervisorPhase {
     Cooldown,
 }
 
+impl SupervisorPhase {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::WarmingUp => "WARMING_UP",
+            Self::FullGradeStabilizing => "FULL_GRADE_STABILIZING",
+            Self::Collecting => "COLLECTING",
+            Self::DegradedGrace => "DEGRADED_GRACE",
+            Self::Paused => "PAUSED",
+            Self::Cooldown => "COOLDOWN",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RequiredFeedHealth {
     pub depth: bool,
@@ -121,6 +134,7 @@ pub struct SupervisorState {
     pub session_id: String,
     pub phase: SupervisorPhase,
     pub phase_since_ms: i64,
+    pub last_observed_at_ms: i64,
     pub stable_since_ms: Option<i64>,
     pub retry_at_ms: Option<i64>,
     pub retry_attempt: usize,
@@ -136,6 +150,7 @@ impl SupervisorState {
             session_id: session_id.into(),
             phase: SupervisorPhase::WarmingUp,
             phase_since_ms: now_ms,
+            last_observed_at_ms: now_ms,
             stable_since_ms: None,
             retry_at_ms: None,
             retry_attempt: 0,
@@ -151,6 +166,7 @@ impl SupervisorState {
         now_ms: i64,
         policy: &SupervisorPolicy,
     ) {
+        self.last_observed_at_ms = quality.observed_at_ms;
         if quality.session_id != self.session_id {
             self.enter_paused(now_ms, vec!["SESSION_ID_MISMATCH".into()], policy);
             return;

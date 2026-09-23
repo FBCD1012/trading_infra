@@ -155,6 +155,12 @@ impl ShockOosQualityLedger {
         }
         counts
     }
+
+    pub fn eligibility_for_record(&self, record_id: &str) -> Option<SampleEligibility> {
+        self.decisions
+            .get(&format!("checkpoint:{record_id}"))
+            .map(|decision| decision.eligibility)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
