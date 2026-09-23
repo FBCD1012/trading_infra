@@ -143,4 +143,3 @@ Run: `cargo test --workspace`
 **Step 6: Record evidence**
 
 Document exact test results and note that live validation requires restarting the operator's current collector; do not stop or promote a live process without explicit authority.
-

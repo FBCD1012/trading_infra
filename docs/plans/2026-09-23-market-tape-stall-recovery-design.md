@@ -46,4 +46,3 @@ No frame is released to a reader before `sync_data()` succeeds. A late batch the
 - Real I/O/integrity failures must remain fail-closed.
 - Health and trace evidence must report the deadline breach without incrementing it as a successful on-time commit.
 - Focused Infra tests, workspace formatting/checking, and affected Runtime tests must pass.
-
