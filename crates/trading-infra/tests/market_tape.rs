@@ -244,6 +244,13 @@ async fn uncommitted_age_deadline_degrades_without_losing_committed_frames() {
     assert!(stream.last_commit_latency_us >= stream.last_commit_collect_us);
     assert!(stream.last_commit_latency_us >= stream.last_commit_write_us);
     assert!(stream.last_commit_latency_us >= stream.last_commit_sync_us);
+    if stream.last_commit_thread_cpu_us.is_some() {
+        assert!(stream.last_commit_collect_cpu_us.is_some());
+        assert!(stream.last_commit_rotate_cpu_us.is_some());
+        assert!(stream.last_commit_write_cpu_us.is_some());
+        assert!(stream.last_commit_sync_cpu_us.is_some());
+        assert!(stream.last_commit_bookkeeping_cpu_us.is_some());
+    }
     assert_eq!(stream.sync_errors, 0);
     assert!(stream.fatal_error.is_none());
     guard.shutdown().await.unwrap();

@@ -227,12 +227,21 @@ pub struct MarketTapeStreamHealthSnapshot {
     pub last_commit_batch_frames: u64,
     pub last_commit_batch_bytes: u64,
     pub last_commit_collect_us: u64,
+    pub last_commit_collect_cpu_us: Option<u64>,
     pub last_commit_rotate_us: u64,
+    pub last_commit_rotate_cpu_us: Option<u64>,
     pub last_commit_write_us: u64,
+    pub last_commit_write_cpu_us: Option<u64>,
     pub last_commit_sync_us: u64,
+    pub last_commit_sync_cpu_us: Option<u64>,
     pub last_commit_bookkeeping_us: u64,
+    pub last_commit_bookkeeping_cpu_us: Option<u64>,
     pub last_commit_thread_cpu_us: Option<u64>,
+    pub backpressure_failures: u64,
+    pub write_errors: u64,
     pub sync_errors: u64,
+    pub archive_errors: u64,
+    pub shutdown_errors: u64,
     pub recovered_truncated_bytes: u64,
     pub external_gaps: u64,
     pub recoveries: u64,
@@ -1093,7 +1102,10 @@ struct StreamState {
     symbol: String,
     active_path: PathBuf,
     checkpoint_path: PathBuf,
+    // Data commands consume `command_budget`; the channel reserves one extra
+    // slot so Abort/Shutdown can always wake a full or idle writer.
     sender: mpsc::Sender<WriterCommand>,
+    command_budget: Arc<Semaphore>,
     byte_budget: Arc<Semaphore>,
     notify: Notify,
     join: Mutex<Option<JoinHandle<()>>>,
@@ -1118,12 +1130,21 @@ struct StreamState {
     last_commit_batch_frames: AtomicU64,
     last_commit_batch_bytes: AtomicU64,
     last_commit_collect_us: AtomicU64,
+    last_commit_collect_cpu_us: AtomicU64,
     last_commit_rotate_us: AtomicU64,
+    last_commit_rotate_cpu_us: AtomicU64,
     last_commit_write_us: AtomicU64,
+    last_commit_write_cpu_us: AtomicU64,
     last_commit_sync_us: AtomicU64,
+    last_commit_sync_cpu_us: AtomicU64,
     last_commit_bookkeeping_us: AtomicU64,
+    last_commit_bookkeeping_cpu_us: AtomicU64,
     last_commit_thread_cpu_us: AtomicU64,
+    backpressure_failures: AtomicU64,
+    write_errors: AtomicU64,
     sync_errors: AtomicU64,
+    archive_errors: AtomicU64,
+    shutdown_errors: AtomicU64,
     recovered_truncated_bytes: AtomicU64,
     external_gaps: AtomicU64,
     recoveries: AtomicU64,
@@ -1136,6 +1157,8 @@ struct StreamState {
     closed: AtomicBool,
     reader_opened: AtomicBool,
     process_identity: ProcessIdentity,
+    #[cfg(test)]
+    fail_next_sync_for_test: AtomicBool,
 }
 
 impl std::fmt::Debug for StreamState {
@@ -1187,8 +1210,8 @@ impl StreamState {
             "market tape checkpoint is ahead of durable sequence"
         );
 
-        let channel_capacity = settings.batch_max_frames.saturating_mul(8).clamp(8, 65_536);
-        let (sender, receiver) = mpsc::channel(channel_capacity);
+        let command_capacity = settings.batch_max_frames.saturating_mul(8).clamp(8, 65_536);
+        let (sender, receiver) = mpsc::channel(command_capacity.saturating_add(1));
         let state = Arc::new(Self {
             settings: settings.clone(),
             feed,
@@ -1196,6 +1219,7 @@ impl StreamState {
             active_path,
             checkpoint_path: checkpoint_path.clone(),
             sender,
+            command_budget: Arc::new(Semaphore::new(command_capacity)),
             byte_budget: Arc::new(Semaphore::new(settings.per_feed_queue_max_bytes)),
             notify: Notify::new(),
             join: Mutex::new(None),
@@ -1220,12 +1244,21 @@ impl StreamState {
             last_commit_batch_frames: AtomicU64::new(0),
             last_commit_batch_bytes: AtomicU64::new(0),
             last_commit_collect_us: AtomicU64::new(0),
+            last_commit_collect_cpu_us: AtomicU64::new(u64::MAX),
             last_commit_rotate_us: AtomicU64::new(0),
+            last_commit_rotate_cpu_us: AtomicU64::new(u64::MAX),
             last_commit_write_us: AtomicU64::new(0),
+            last_commit_write_cpu_us: AtomicU64::new(u64::MAX),
             last_commit_sync_us: AtomicU64::new(0),
+            last_commit_sync_cpu_us: AtomicU64::new(u64::MAX),
             last_commit_bookkeeping_us: AtomicU64::new(0),
+            last_commit_bookkeeping_cpu_us: AtomicU64::new(u64::MAX),
             last_commit_thread_cpu_us: AtomicU64::new(u64::MAX),
+            backpressure_failures: AtomicU64::new(0),
+            write_errors: AtomicU64::new(0),
             sync_errors: AtomicU64::new(0),
+            archive_errors: AtomicU64::new(0),
+            shutdown_errors: AtomicU64::new(0),
             recovered_truncated_bytes: AtomicU64::new(scan.truncated_bytes),
             external_gaps: AtomicU64::new(0),
             recoveries: AtomicU64::new(0),
@@ -1238,6 +1271,8 @@ impl StreamState {
             closed: AtomicBool::new(false),
             reader_opened: AtomicBool::new(false),
             process_identity: identity.clone(),
+            #[cfg(test)]
+            fail_next_sync_for_test: AtomicBool::new(false),
         });
         if scan.truncated_bytes > 0 {
             warn!(
@@ -1294,7 +1329,10 @@ impl StreamState {
         {
             Ok(result) => result.context("market tape byte budget closed")?,
             Err(_) => {
-                self.fail("market tape byte budget remained full beyond max_uncommitted_age");
+                self.fail(
+                    MarketTapeFailureKind::Backpressure,
+                    "market tape byte budget remained full beyond max_uncommitted_age",
+                );
                 anyhow::bail!("market tape byte budget wait exceeded max_uncommitted_age")
             }
         };
@@ -1306,6 +1344,7 @@ impl StreamState {
             queued_at,
             queue_bytes: payload_bytes as u64,
             _permit: permit,
+            _command_permit: None,
             completion: None,
         })
         .await
@@ -1327,7 +1366,10 @@ impl StreamState {
         {
             Ok(result) => result.context("market tape byte budget closed")?,
             Err(_) => {
-                self.fail("market tape control frame waited too long for byte budget");
+                self.fail(
+                    MarketTapeFailureKind::Backpressure,
+                    "market tape control frame waited too long for byte budget",
+                );
                 anyhow::bail!("market tape control frame exceeded max_uncommitted_age")
             }
         };
@@ -1339,6 +1381,7 @@ impl StreamState {
                 queued_at,
                 queue_bytes: 1,
                 _permit: permit,
+                _command_permit: None,
                 completion: None,
             })
             .await?;
@@ -1354,6 +1397,21 @@ impl StreamState {
         mut command: WriterCommand,
     ) -> anyhow::Result<oneshot::Receiver<Result<(), String>>> {
         self.check_healthy()?;
+        let command_permit = match tokio::time::timeout(
+            self.settings.max_uncommitted_age,
+            self.command_budget.clone().acquire_owned(),
+        )
+        .await
+        {
+            Ok(result) => result.context("market tape command budget closed")?,
+            Err(_) => {
+                let error = "market tape command queue remained full beyond max_uncommitted_age";
+                self.fail(MarketTapeFailureKind::Backpressure, error);
+                anyhow::bail!(error)
+            }
+        };
+        self.check_healthy()?;
+        command.set_command_permit(command_permit);
         let queue_bytes = command.queue_bytes();
         let queued = self.queue_bytes.fetch_add(queue_bytes, Ordering::AcqRel) + queue_bytes;
         self.queue_high_water_bytes
@@ -1365,24 +1423,13 @@ impl StreamState {
         }
         let (completion, wait) = oneshot::channel();
         command.set_completion(completion);
-        let remaining = command
-            .queued_at()
-            .and_then(|queued_at| {
-                self.settings
-                    .max_uncommitted_age
-                    .checked_sub(queued_at.elapsed())
-            })
-            .unwrap_or(Duration::ZERO);
-        let sent = tokio::time::timeout(remaining, self.sender.send(command)).await;
-        if !matches!(sent, Ok(Ok(()))) {
+        if self.sender.try_send(command).is_err() {
             self.queue_bytes.fetch_sub(queue_bytes, Ordering::AcqRel);
-            self.uncommitted_events.fetch_sub(1, Ordering::AcqRel);
-            let error = if sent.is_err() {
-                "market tape writer queue wait exceeded max_uncommitted_age"
-            } else {
-                "market tape writer stopped before accepting frame"
-            };
-            self.fail(error);
+            if self.uncommitted_events.fetch_sub(1, Ordering::AcqRel) == 1 {
+                self.oldest_uncommitted_epoch_ms.store(0, Ordering::Release);
+            }
+            let error = "market tape writer stopped before accepting frame";
+            self.fail(MarketTapeFailureKind::Backpressure, error);
             anyhow::bail!(error);
         }
         Ok(wait)
@@ -1420,14 +1467,33 @@ impl StreamState {
             last_commit_batch_frames: self.last_commit_batch_frames.load(Ordering::Acquire),
             last_commit_batch_bytes: self.last_commit_batch_bytes.load(Ordering::Acquire),
             last_commit_collect_us: self.last_commit_collect_us.load(Ordering::Acquire),
+            last_commit_collect_cpu_us: optional_metric(
+                self.last_commit_collect_cpu_us.load(Ordering::Acquire),
+            ),
             last_commit_rotate_us: self.last_commit_rotate_us.load(Ordering::Acquire),
+            last_commit_rotate_cpu_us: optional_metric(
+                self.last_commit_rotate_cpu_us.load(Ordering::Acquire),
+            ),
             last_commit_write_us: self.last_commit_write_us.load(Ordering::Acquire),
+            last_commit_write_cpu_us: optional_metric(
+                self.last_commit_write_cpu_us.load(Ordering::Acquire),
+            ),
             last_commit_sync_us: self.last_commit_sync_us.load(Ordering::Acquire),
+            last_commit_sync_cpu_us: optional_metric(
+                self.last_commit_sync_cpu_us.load(Ordering::Acquire),
+            ),
             last_commit_bookkeeping_us: self.last_commit_bookkeeping_us.load(Ordering::Acquire),
+            last_commit_bookkeeping_cpu_us: optional_metric(
+                self.last_commit_bookkeeping_cpu_us.load(Ordering::Acquire),
+            ),
             last_commit_thread_cpu_us: optional_metric(
                 self.last_commit_thread_cpu_us.load(Ordering::Acquire),
             ),
+            backpressure_failures: self.backpressure_failures.load(Ordering::Acquire),
+            write_errors: self.write_errors.load(Ordering::Acquire),
             sync_errors: self.sync_errors.load(Ordering::Acquire),
+            archive_errors: self.archive_errors.load(Ordering::Acquire),
+            shutdown_errors: self.shutdown_errors.load(Ordering::Acquire),
             recovered_truncated_bytes: self.recovered_truncated_bytes.load(Ordering::Acquire),
             external_gaps: self.external_gaps.load(Ordering::Acquire),
             recoveries: self.recoveries.load(Ordering::Acquire),
@@ -1443,9 +1509,10 @@ impl StreamState {
         }
     }
 
-    fn fail(&self, error: impl Into<String>) {
+    fn fail(&self, kind: MarketTapeFailureKind, error: impl Into<String>) {
         let error = error.into();
         let mut fatal = self.fatal_error.lock().unwrap();
+        let mut first_failure = false;
         if fatal.is_none() {
             error!(
                 event_code = "market.tape.failed",
@@ -1454,11 +1521,30 @@ impl StreamState {
                 error = %error,
                 "market tape stream failed closed"
             );
-            *fatal = Some(error);
+            *fatal = Some(error.clone());
+            first_failure = true;
         }
         drop(fatal);
-        self.sync_errors.fetch_add(1, Ordering::Relaxed);
-        self.closed.store(true, Ordering::Release);
+        if first_failure {
+            match kind {
+                MarketTapeFailureKind::Backpressure => {
+                    self.backpressure_failures.fetch_add(1, Ordering::Relaxed);
+                }
+                MarketTapeFailureKind::Write => {
+                    self.write_errors.fetch_add(1, Ordering::Relaxed);
+                }
+                MarketTapeFailureKind::Sync => {
+                    self.sync_errors.fetch_add(1, Ordering::Relaxed);
+                }
+                MarketTapeFailureKind::Archive => {
+                    self.archive_errors.fetch_add(1, Ordering::Relaxed);
+                }
+                MarketTapeFailureKind::Shutdown => {
+                    self.shutdown_errors.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            let _ = self.sender.try_send(WriterCommand::Abort { reason: error });
+        }
         self.notify.notify_waiters();
     }
 }
@@ -1518,6 +1604,15 @@ impl FrameMetadataV1 {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MarketTapeFailureKind {
+    Backpressure,
+    Write,
+    Sync,
+    Archive,
+    Shutdown,
+}
+
 enum WriterCommand {
     Append {
         metadata: FrameMetadataV1,
@@ -1525,10 +1620,14 @@ enum WriterCommand {
         queued_at: Instant,
         queue_bytes: u64,
         _permit: tokio::sync::OwnedSemaphorePermit,
+        _command_permit: Option<tokio::sync::OwnedSemaphorePermit>,
         completion: Option<oneshot::Sender<Result<(), String>>>,
     },
     Shutdown {
         completion: oneshot::Sender<Result<(), String>>,
+    },
+    Abort {
+        reason: String,
     },
 }
 
@@ -1536,7 +1635,7 @@ impl WriterCommand {
     fn queue_bytes(&self) -> u64 {
         match self {
             Self::Append { queue_bytes, .. } => *queue_bytes,
-            Self::Shutdown { .. } => 0,
+            Self::Shutdown { .. } | Self::Abort { .. } => 0,
         }
     }
 
@@ -1546,10 +1645,19 @@ impl WriterCommand {
         }
     }
 
+    fn set_command_permit(&mut self, permit: tokio::sync::OwnedSemaphorePermit) {
+        if let Self::Append {
+            _command_permit, ..
+        } = self
+        {
+            *_command_permit = Some(permit);
+        }
+    }
+
     fn queued_at(&self) -> Option<Instant> {
         match self {
             Self::Append { queued_at, .. } => Some(*queued_at),
-            Self::Shutdown { .. } => None,
+            Self::Shutdown { .. } | Self::Abort { .. } => None,
         }
     }
 }
@@ -1565,13 +1673,24 @@ fn writer_loop(
         let first = pending.take().or_else(|| receiver.blocking_recv());
         let Some(first) = first else { break };
         if let WriterCommand::Shutdown { completion } = first {
-            let result = finish_writer(&state, &mut file).map_err(|error| format!("{error:#}"));
+            let result = finish_writer(&state, &mut file).map_err(|error| {
+                let message = format!("{error:#}");
+                state.fail(MarketTapeFailureKind::Shutdown, message.clone());
+                message
+            });
             let _ = completion.send(result);
+            break;
+        }
+        if let WriterCommand::Abort { reason } = first {
+            while let Ok(command) = receiver.try_recv() {
+                complete_command_failed(&state, command, &reason);
+            }
             break;
         }
 
         let started = Instant::now();
         let cpu_timer = ThreadCpuTimer::start();
+        let collect_cpu_timer = ThreadCpuTimer::start();
         let deadline = started + state.settings.commit_interval;
         let mut batch = vec![first];
         let mut batch_bytes = batch[0].queue_bytes() as usize;
@@ -1592,6 +1711,10 @@ fn writer_loop(
                     pending = Some(command);
                     break;
                 }
+                Ok(command @ WriterCommand::Abort { .. }) => {
+                    pending = Some(command);
+                    break;
+                }
                 Err(mpsc::error::TryRecvError::Empty) => {
                     if Instant::now() >= deadline {
                         break;
@@ -1602,9 +1725,11 @@ fn writer_loop(
             }
         }
         let collect_us = elapsed_us(started);
+        let collect_cpu_us = collect_cpu_timer.elapsed_us();
 
         let rotate_started = Instant::now();
-        let rotation_result = (|| {
+        let rotate_cpu_timer = ThreadCpuTimer::start();
+        let rotation_result: anyhow::Result<()> = (|| {
             if should_rotate(&state, &file, segment_started)? {
                 rotate_active_segment(&state, &mut file)?;
                 segment_started = Instant::now();
@@ -1612,10 +1737,18 @@ fn writer_loop(
             Ok(())
         })();
         let rotate_us = elapsed_us(rotate_started);
-        let commit_result = rotation_result.and_then(|()| commit_batch(&state, &mut file, &batch));
+        let rotate_cpu_us = rotate_cpu_timer.elapsed_us();
+        let commit_result = match rotation_result {
+            Ok(()) => commit_batch(&state, &mut file, &batch),
+            Err(error) => Err(BatchCommitFailure {
+                kind: MarketTapeFailureKind::Write,
+                error: error.context("failed to rotate market tape segment"),
+            }),
+        };
         match commit_result {
             Ok(commit) => {
                 let bookkeeping_started = Instant::now();
+                let bookkeeping_cpu_timer = ThreadCpuTimer::start();
                 state
                     .durable_offset
                     .store(commit.durable_offset, Ordering::Release);
@@ -1628,7 +1761,7 @@ fn writer_loop(
                         WriterCommand::Append { metadata, .. } => metadata
                             .received_at
                             .map(|value| u64::try_from(value.timestamp_millis()).unwrap_or(0)),
-                        WriterCommand::Shutdown { .. } => None,
+                        WriterCommand::Shutdown { .. } | WriterCommand::Abort { .. } => None,
                     })
                     .max()
                 {
@@ -1666,6 +1799,7 @@ fn writer_loop(
                 complete_batch(&state, batch, Ok(()));
                 state.notify.notify_waiters();
                 let bookkeeping_us = elapsed_us(bookkeeping_started);
+                let bookkeeping_cpu_us = bookkeeping_cpu_timer.elapsed_us();
                 let wall_us = elapsed_us(started);
                 let thread_cpu_us = cpu_timer.elapsed_us();
                 state
@@ -1687,17 +1821,32 @@ fn writer_loop(
                     .last_commit_collect_us
                     .store(collect_us, Ordering::Release);
                 state
+                    .last_commit_collect_cpu_us
+                    .store(collect_cpu_us.unwrap_or(u64::MAX), Ordering::Release);
+                state
                     .last_commit_rotate_us
                     .store(rotate_us, Ordering::Release);
+                state
+                    .last_commit_rotate_cpu_us
+                    .store(rotate_cpu_us.unwrap_or(u64::MAX), Ordering::Release);
                 state
                     .last_commit_write_us
                     .store(commit.write_us, Ordering::Release);
                 state
+                    .last_commit_write_cpu_us
+                    .store(commit.write_cpu_us.unwrap_or(u64::MAX), Ordering::Release);
+                state
                     .last_commit_sync_us
                     .store(commit.sync_us, Ordering::Release);
                 state
+                    .last_commit_sync_cpu_us
+                    .store(commit.sync_cpu_us.unwrap_or(u64::MAX), Ordering::Release);
+                state
                     .last_commit_bookkeeping_us
                     .store(bookkeeping_us, Ordering::Release);
+                state
+                    .last_commit_bookkeeping_cpu_us
+                    .store(bookkeeping_cpu_us.unwrap_or(u64::MAX), Ordering::Release);
                 state
                     .last_commit_thread_cpu_us
                     .store(thread_cpu_us.unwrap_or(u64::MAX), Ordering::Release);
@@ -1709,10 +1858,15 @@ fn writer_loop(
                         batch_frames,
                         batch_bytes,
                         collect_us,
+                        collect_cpu_us = ?collect_cpu_us,
                         rotate_us,
+                        rotate_cpu_us = ?rotate_cpu_us,
                         write_us = commit.write_us,
+                        write_cpu_us = ?commit.write_cpu_us,
                         sync_us = commit.sync_us,
+                        sync_cpu_us = ?commit.sync_cpu_us,
                         bookkeeping_us,
+                        bookkeeping_cpu_us = ?bookkeeping_cpu_us,
                         wall_us,
                         thread_cpu_us = ?thread_cpu_us,
                         oldest_age_us = commit.oldest_age_us,
@@ -1721,9 +1875,9 @@ fn writer_loop(
                     );
                 }
             }
-            Err(error) => {
-                let message = format!("{error:#}");
-                state.fail(message.clone());
+            Err(failure) => {
+                let message = format!("{:#}", failure.error);
+                state.fail(failure.kind, message.clone());
                 complete_batch(&state, batch, Err(message.clone()));
                 while let Ok(command) = receiver.try_recv() {
                     complete_command_failed(&state, command, &message);
@@ -1799,7 +1953,10 @@ fn rotate_active_segment(state: &Arc<StreamState>, file: &mut File) -> anyhow::R
                 .compression_backlog
                 .fetch_sub(1, Ordering::AcqRel);
             if let Err(error) = &result {
-                archive_state.fail(format!("market tape archive failed: {error:#}"));
+                archive_state.fail(
+                    MarketTapeFailureKind::Archive,
+                    format!("market tape archive failed: {error:#}"),
+                );
             }
             result
         })?;
@@ -1876,12 +2033,23 @@ fn archive_closed_segment(state: &StreamState, raw_path: &Path, stem: &str) -> a
         output.write_all(b"\n")?;
         output.sync_data()?;
     }
-    fs::rename(&gzip_temp, &gzip_path)?;
-    fs::rename(&manifest_temp, &manifest_path)?;
-    File::open(raw_path.parent().unwrap())?.sync_data()?;
-    fs::remove_file(raw_path)?;
-    cleanup_expired_verified_segments(&state.settings.root, state.settings.retention_days)?;
-    enforce_budget_without_deleting_unexpired(state)?;
+    {
+        // Compression can run concurrently, but publication/removal and the
+        // budget scan must see one stable directory namespace.
+        let _maintenance = ARCHIVE_MAINTENANCE_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap();
+        fs::rename(&gzip_temp, &gzip_path)?;
+        fs::rename(&manifest_temp, &manifest_path)?;
+        File::open(raw_path.parent().unwrap())?.sync_data()?;
+        fs::remove_file(raw_path)?;
+        cleanup_expired_verified_segments_locked(
+            &state.settings.root,
+            state.settings.retention_days,
+        )?;
+        enforce_budget_without_deleting_unexpired(state)?;
+    }
     Ok(())
 }
 
@@ -1944,35 +2112,79 @@ struct BatchCommitOutcome {
     durable_offset: u64,
     durable_sequence: u64,
     write_us: u64,
+    write_cpu_us: Option<u64>,
     sync_us: u64,
+    sync_cpu_us: Option<u64>,
     oldest_age_us: u64,
     deadline_breached: bool,
+}
+
+struct BatchCommitFailure {
+    kind: MarketTapeFailureKind,
+    error: anyhow::Error,
 }
 
 fn commit_batch(
     state: &StreamState,
     file: &mut File,
     batch: &[WriterCommand],
-) -> anyhow::Result<BatchCommitOutcome> {
+) -> Result<BatchCommitOutcome, BatchCommitFailure> {
+    let batch_start_offset = file.stream_position().map_err(|error| BatchCommitFailure {
+        kind: MarketTapeFailureKind::Write,
+        error: anyhow::Error::new(error).context("failed to read market tape batch start offset"),
+    })?;
     let mut durable_sequence = state.durable_sequence.load(Ordering::Acquire);
     let write_started = Instant::now();
-    for command in batch {
-        let WriterCommand::Append {
-            metadata, payload, ..
-        } = command
-        else {
-            continue;
-        };
-        write_frame(file, metadata, payload.bytes())?;
-        if let Some(sequence) = metadata.ingress_sequence {
-            durable_sequence = durable_sequence.max(sequence);
+    let write_cpu_timer = ThreadCpuTimer::start();
+    let write_result = (|| -> anyhow::Result<()> {
+        for command in batch {
+            let WriterCommand::Append {
+                metadata, payload, ..
+            } = command
+            else {
+                continue;
+            };
+            write_frame(file, metadata, payload.bytes())?;
+            if let Some(sequence) = metadata.ingress_sequence {
+                durable_sequence = durable_sequence.max(sequence);
+            }
         }
-    }
+        Ok(())
+    })();
     let write_us = elapsed_us(write_started);
+    let write_cpu_us = write_cpu_timer.elapsed_us();
+    if let Err(error) = write_result {
+        return Err(BatchCommitFailure {
+            kind: MarketTapeFailureKind::Write,
+            error: rollback_failed_batch(file, batch_start_offset, error),
+        });
+    }
+    let durable_offset = file.stream_position().map_err(|error| BatchCommitFailure {
+        kind: MarketTapeFailureKind::Write,
+        error: rollback_failed_batch(
+            file,
+            batch_start_offset,
+            anyhow::Error::new(error).context("failed to read market tape batch end offset"),
+        ),
+    })?;
     let sync_started = Instant::now();
-    file.sync_data()
-        .context("failed to sync market tape batch")?;
+    let sync_cpu_timer = ThreadCpuTimer::start();
+    #[cfg(test)]
+    let sync_result = if state.fail_next_sync_for_test.swap(false, Ordering::AcqRel) {
+        Err(anyhow::anyhow!("injected sync failure"))
+    } else {
+        file.sync_data().context("failed to sync market tape batch")
+    };
+    #[cfg(not(test))]
+    let sync_result = file.sync_data().context("failed to sync market tape batch");
     let sync_us = elapsed_us(sync_started);
+    let sync_cpu_us = sync_cpu_timer.elapsed_us();
+    if let Err(error) = sync_result {
+        return Err(BatchCommitFailure {
+            kind: MarketTapeFailureKind::Sync,
+            error: rollback_failed_batch(file, batch_start_offset, error),
+        });
+    }
     let oldest_age_us = batch
         .iter()
         .filter_map(WriterCommand::queued_at)
@@ -1980,13 +2192,39 @@ fn commit_batch(
         .max()
         .unwrap_or(0);
     Ok(BatchCommitOutcome {
-        durable_offset: file.stream_position()?,
+        durable_offset,
         durable_sequence,
         write_us,
+        write_cpu_us,
         sync_us,
+        sync_cpu_us,
         oldest_age_us,
         deadline_breached: oldest_age_us > duration_us(state.settings.max_uncommitted_age),
     })
+}
+
+fn rollback_failed_batch(
+    file: &mut File,
+    durable_offset: u64,
+    primary: anyhow::Error,
+) -> anyhow::Error {
+    let rollback = (|| -> anyhow::Result<()> {
+        file.set_len(durable_offset)
+            .context("failed to truncate rejected market tape batch")?;
+        file.seek(SeekFrom::Start(durable_offset))
+            .context("failed to restore market tape cursor after rejected batch")?;
+        file.sync_data()
+            .context("failed to persist rejected market tape rollback")?;
+        Ok(())
+    })();
+    match rollback {
+        Ok(()) => primary.context(format!(
+            "market tape batch rejected and rolled back to durable offset {durable_offset}"
+        )),
+        Err(rollback_error) => anyhow::anyhow!(
+            "market tape batch failed ({primary:#}); rollback to durable offset {durable_offset} also failed ({rollback_error:#})"
+        ),
+    }
 }
 
 fn elapsed_us(started: Instant) -> u64 {
@@ -2006,18 +2244,29 @@ fn nonzero_metric(value: u64) -> Option<u64> {
 }
 
 fn finish_writer(state: &StreamState, file: &mut File) -> anyhow::Result<()> {
+    let durable_offset = state.durable_offset.load(Ordering::Acquire);
     let generation = state.current_generation.swap(0, Ordering::SeqCst);
-    if generation > 0 {
-        let metadata = FrameMetadataV1::for_control(
-            state,
-            MarketRawRecordKindV1::GenerationEnded,
-            generation,
-            Some("writer shutdown".to_string()),
-        );
-        write_frame(file, &metadata, &[])?;
+    let finish_result = (|| -> anyhow::Result<()> {
+        if generation > 0 {
+            let metadata = FrameMetadataV1::for_control(
+                state,
+                MarketRawRecordKindV1::GenerationEnded,
+                generation,
+                Some("writer shutdown".to_string()),
+            );
+            write_frame(file, &metadata, &[])?;
+        }
+        #[cfg(test)]
+        if state.fail_next_sync_for_test.swap(false, Ordering::AcqRel) {
+            anyhow::bail!("injected sync failure");
+        }
+        file.sync_data()
+            .context("failed to sync final market tape batch")?;
+        Ok(())
+    })();
+    if let Err(error) = finish_result {
+        return Err(rollback_failed_batch(file, durable_offset, error));
     }
-    file.sync_data()
-        .context("failed to sync final market tape batch")?;
     state
         .durable_offset
         .store(file.stream_position()?, Ordering::Release);
@@ -2067,14 +2316,20 @@ fn complete_command_failed(state: &StreamState, command: WriterCommand, error: &
             ..
         } => {
             state.queue_bytes.fetch_sub(queue_bytes, Ordering::AcqRel);
-            state.uncommitted_events.fetch_sub(1, Ordering::AcqRel);
+            if state.uncommitted_events.fetch_sub(1, Ordering::AcqRel) == 1 {
+                state
+                    .oldest_uncommitted_epoch_ms
+                    .store(0, Ordering::Release);
+            }
             if let Some(completion) = completion {
                 let _ = completion.send(Err(error.to_string()));
             }
+            state.notify.notify_waiters();
         }
         WriterCommand::Shutdown { completion } => {
             let _ = completion.send(Err(error.to_string()));
         }
+        WriterCommand::Abort { .. } => {}
     }
 }
 
@@ -2102,10 +2357,38 @@ impl MarketTapeGuard {
             })
             .collect::<Vec<_>>();
         for stream in &streams {
+            let fatal_reason = { stream.fatal_error.lock().unwrap().clone() };
+            if let Some(reason) = fatal_reason {
+                let _ = stream.sender.try_send(WriterCommand::Abort { reason });
+                while !stream.closed.load(Ordering::Acquire) {
+                    let notified = stream.notify.notified();
+                    if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                        failures.push(format!(
+                            "{} {}: failed writer did not stop before shutdown deadline",
+                            stream.feed.as_str(),
+                            stream.symbol
+                        ));
+                        break;
+                    }
+                }
+                continue;
+            }
             if stream.closed.load(Ordering::Acquire) {
                 continue;
             }
+            let mut failed_while_draining = false;
             loop {
+                let fatal_reason = { stream.fatal_error.lock().unwrap().clone() };
+                if let Some(reason) = fatal_reason {
+                    failures.push(format!(
+                        "{} {}: {reason}",
+                        stream.feed.as_str(),
+                        stream.symbol
+                    ));
+                    let _ = stream.sender.try_send(WriterCommand::Abort { reason });
+                    failed_while_draining = true;
+                    break;
+                }
                 let received = stream.received_sequence.load(Ordering::Acquire);
                 let durable = stream.durable_sequence.load(Ordering::Acquire);
                 let consumed = stream.consumed_sequence.load(Ordering::Acquire);
@@ -2124,20 +2407,28 @@ impl MarketTapeGuard {
                     break;
                 }
             }
-            let (completion, wait) = oneshot::channel();
-            match tokio::time::timeout_at(
-                deadline,
-                stream.sender.send(WriterCommand::Shutdown { completion }),
-            )
-            .await
-            {
-                Ok(Ok(())) => {}
-                Ok(Err(_)) => {
-                    failures.push("market tape writer stopped during shutdown".to_string());
-                    continue;
+            if failed_while_draining {
+                while !stream.closed.load(Ordering::Acquire) {
+                    let notified = stream.notify.notified();
+                    if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                        failures.push(format!(
+                            "{} {}: failed writer did not stop before shutdown deadline",
+                            stream.feed.as_str(),
+                            stream.symbol
+                        ));
+                        break;
+                    }
                 }
+                continue;
+            }
+            let (completion, wait) = oneshot::channel();
+            match stream
+                .sender
+                .try_send(WriterCommand::Shutdown { completion })
+            {
+                Ok(()) => {}
                 Err(_) => {
-                    failures.push("market tape writer shutdown enqueue timed out".to_string());
+                    failures.push("market tape writer stopped during shutdown".to_string());
                     continue;
                 }
             }
@@ -2187,7 +2478,10 @@ impl Drop for MarketTapeGuard {
         }
         let streams = self.inner.streams.lock().unwrap();
         for stream in streams.values() {
-            stream.fail("market tape guard dropped without shutdown");
+            stream.fail(
+                MarketTapeFailureKind::Shutdown,
+                "market tape guard dropped without shutdown",
+            );
         }
     }
 }
@@ -2596,6 +2890,13 @@ fn cleanup_expired_verified_segments(root: &Path, retention_days: u64) -> anyhow
         .get_or_init(|| Mutex::new(()))
         .lock()
         .unwrap();
+    cleanup_expired_verified_segments_locked(root, retention_days)
+}
+
+fn cleanup_expired_verified_segments_locked(
+    root: &Path,
+    retention_days: u64,
+) -> anyhow::Result<()> {
     let cutoff =
         Utc::now() - chrono::Duration::days(i64::try_from(retention_days).unwrap_or(i64::MAX));
     let mut pending = vec![root.to_path_buf()];
@@ -2646,6 +2947,224 @@ fn cleanup_expired_verified_segments(root: &Path, retention_days: u64) -> anyhow
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[tokio::test]
+    async fn sync_failure_rolls_back_batch_and_shutdown_does_not_hang() {
+        let root = std::env::temp_dir().join(format!(
+            "market-tape-sync-rollback-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let settings = MarketTapeSettings {
+            root: root.clone(),
+            minimum_free_disk_bytes: 1,
+            ..MarketTapeSettings::default()
+        };
+        let (set, guard) = MarketTapeSet::open(
+            settings,
+            ProcessIdentity::with_ids("test", "session", "run"),
+        )
+        .unwrap();
+        let ingress = set.ingress(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+        let generation = ingress.start_generation().await.unwrap();
+        let durable_len = fs::metadata(ingress.active_path()).unwrap().len();
+
+        ingress
+            .state
+            .fail_next_sync_for_test
+            .store(true, Ordering::Release);
+        let error = ingress
+            .append(
+                generation,
+                Utc::now(),
+                MarketFrameSourceV1::WebSocket,
+                RawMarketPayload::Text(b"must-not-survive".to_vec()),
+            )
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("injected sync failure"));
+
+        let shutdown = tokio::time::timeout(Duration::from_secs(1), guard.shutdown())
+            .await
+            .expect("failed writer must terminate promptly");
+        assert!(
+            shutdown.is_err(),
+            "fatal writer failure must reach shutdown"
+        );
+        assert_eq!(
+            fs::metadata(ingress.active_path()).unwrap().len(),
+            durable_len,
+            "failed batch must be truncated back to the previous durable offset"
+        );
+        let health = set.health_snapshot();
+        assert_eq!(health.streams[0].sync_errors, 1);
+        assert_eq!(health.streams[0].write_errors, 0);
+        assert_eq!(health.streams[0].backpressure_failures, 0);
+        assert_eq!(health.streams[0].uncommitted_events, 0);
+        assert_eq!(health.streams[0].oldest_uncommitted_age_ms, None);
+        assert!(ingress.state.closed.load(Ordering::Acquire));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn fatal_failure_wakes_an_idle_writer_before_shutdown() {
+        let root = std::env::temp_dir().join(format!(
+            "market-tape-fatal-wakeup-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let settings = MarketTapeSettings {
+            root: root.clone(),
+            minimum_free_disk_bytes: 1,
+            ..MarketTapeSettings::default()
+        };
+        let (set, guard) = MarketTapeSet::open(
+            settings,
+            ProcessIdentity::with_ids("test", "session", "run"),
+        )
+        .unwrap();
+        let ingress = set.ingress(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+
+        ingress.state.fail(
+            MarketTapeFailureKind::Backpressure,
+            "injected external failure",
+        );
+        let health = set.health_snapshot();
+        assert_eq!(health.streams[0].backpressure_failures, 1);
+        assert_eq!(health.streams[0].sync_errors, 0);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let finished = ingress
+                    .state
+                    .join
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(JoinHandle::is_finished);
+                if finished {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("fatal failure must wake and stop an idle writer");
+
+        let shutdown = guard.shutdown().await;
+        assert!(shutdown.is_err(), "fatal failure must reach shutdown");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn rejected_queued_command_clears_oldest_uncommitted_marker() {
+        let root = std::env::temp_dir().join(format!(
+            "market-tape-rejected-command-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let settings = MarketTapeSettings {
+            root: root.clone(),
+            minimum_free_disk_bytes: 1,
+            ..MarketTapeSettings::default()
+        };
+        let (set, guard) = MarketTapeSet::open(
+            settings,
+            ProcessIdentity::with_ids("test", "session", "run"),
+        )
+        .unwrap();
+        let ingress = set.ingress(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+        ingress.state.uncommitted_events.store(1, Ordering::Release);
+        ingress
+            .state
+            .oldest_uncommitted_epoch_ms
+            .store(now_epoch_ms(), Ordering::Release);
+        ingress.state.queue_bytes.store(1, Ordering::Release);
+        let permit = ingress
+            .state
+            .byte_budget
+            .clone()
+            .acquire_owned()
+            .await
+            .unwrap();
+        let command = WriterCommand::Append {
+            metadata: FrameMetadataV1::for_control(
+                &ingress.state,
+                MarketRawRecordKindV1::Recovery,
+                1,
+                Some("test".to_string()),
+            ),
+            payload: RawMarketPayload::None,
+            queued_at: Instant::now(),
+            queue_bytes: 1,
+            _permit: permit,
+            _command_permit: None,
+            completion: None,
+        };
+
+        complete_command_failed(&ingress.state, command, "injected rejection");
+        assert_eq!(
+            ingress
+                .state
+                .oldest_uncommitted_epoch_ms
+                .load(Ordering::Acquire),
+            0
+        );
+        assert_eq!(ingress.state.uncommitted_events.load(Ordering::Acquire), 0);
+
+        guard.shutdown().await.unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn final_sync_failure_rolls_back_generation_end_and_is_classified() {
+        let root = std::env::temp_dir().join(format!(
+            "market-tape-final-sync-rollback-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let settings = MarketTapeSettings {
+            root: root.clone(),
+            minimum_free_disk_bytes: 1,
+            ..MarketTapeSettings::default()
+        };
+        let (set, guard) = MarketTapeSet::open(
+            settings,
+            ProcessIdentity::with_ids("test", "session", "run"),
+        )
+        .unwrap();
+        let ingress = set.ingress(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+        ingress.start_generation().await.unwrap();
+        let durable_len = fs::metadata(ingress.active_path()).unwrap().len();
+        ingress
+            .state
+            .fail_next_sync_for_test
+            .store(true, Ordering::Release);
+
+        let shutdown = tokio::time::timeout(Duration::from_secs(1), guard.shutdown())
+            .await
+            .expect("failed final sync must not hang shutdown");
+        assert!(shutdown.is_err());
+        assert_eq!(
+            fs::metadata(ingress.active_path()).unwrap().len(),
+            durable_len
+        );
+        let health = set.health_snapshot();
+        assert_eq!(health.streams[0].shutdown_errors, 1);
+        assert_eq!(health.streams[0].sync_errors, 0);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[tokio::test]
     async fn reader_marks_connection_generation_transition_before_new_data_is_consumed() {

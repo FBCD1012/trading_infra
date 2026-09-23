@@ -143,3 +143,41 @@ Run: `cargo test --workspace`
 **Step 6: Record evidence**
 
 Document exact test results and note that live validation requires restarting the operator's current collector; do not stop or promote a live process without explicit authority.
+
+### Task 6: Make fatal writer shutdown explicit
+
+**Files:**
+- Modify: `crates/trading-infra/src/market_tape.rs`
+
+**Steps:**
+
+1. Add a regression test proving an externally failed idle writer wakes and exits promptly.
+2. Keep the byte semaphore as the hard memory bound and use a non-blocking command channel so an abort command cannot be starved by a full bounded channel.
+3. Separate "fatal requested" from "writer exited"; only the writer thread sets `closed`.
+4. Make shutdown join failed writers and report their original failure instead of waiting for an impossible durability catch-up.
+
+### Task 7: Roll back rejected batches and classify failures
+
+**Files:**
+- Modify: `crates/trading-infra/src/market_tape.rs`
+- Modify: `crates/trading-infra/tests/market_tape.rs`
+
+**Steps:**
+
+1. Inject a deterministic sync failure after bytes are written.
+2. Prove the active file returns to its previous durable offset and the failed frame is never published.
+3. Persist the rollback before closing the failed stream.
+4. Split backpressure, write, sync, archive, and shutdown counters so `sync_errors` means an actual sync-stage failure.
+5. Clear the oldest-uncommitted marker when queued commands are rejected during failure draining.
+
+### Task 8: Attribute CPU time per commit phase
+
+**Files:**
+- Modify: `crates/trading-infra/src/market_tape.rs`
+- Modify: `crates/trading-infra/tests/market_tape.rs`
+
+**Steps:**
+
+1. Record thread CPU alongside wall time for collect, rotate, write, sync, and bookkeeping.
+2. Expose the phase CPU values in health snapshots.
+3. Include the same values in `market.tape.commit_slow` so live evidence can separate filesystem latency from scheduler pauses.
