@@ -34,6 +34,8 @@ Expected: FAIL because the launcher still stops OOS when `oos_should_run` is fal
 **Files:**
 - Modify: `scripts/start_shock_candidate_oos_live.sh`
 - Modify: `scripts/lib/shock_oos_supervisor.sh`
+- Modify: `crates/trading-research/src/shock_candidate_oos.rs`
+- Modify: `crates/trading-research/src/bin/shock_candidate_oos.rs`
 
 **Step 1: Implement minimal lifecycle change**
 
@@ -42,6 +44,8 @@ Expected: FAIL because the launcher still stops OOS when `oos_should_run` is fal
 - Restart an unexpectedly exited OOS process with bounded backoff.
 - Preserve cleanup order and status-file admission.
 - Remove the unused `shock_oos_gate_line` shell helper.
+- Restore four truthful 1,000-sample target bars while preserving qualified, trade-only, and quarantined counts.
+- Render the same dashboard while admission is closed and poll only enough committed market state to keep the liveness spinner accurate.
 
 **Step 2: Run focused tests**
 

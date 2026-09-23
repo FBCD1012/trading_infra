@@ -10,15 +10,16 @@ The launcher currently treats `oos_should_run` as both a data-quality decision a
 
 ## Design
 
-Start `shock_candidate_oos` once after the liquidity endpoint and health supervisor are available. Keep it alive for the launcher lifetime. The existing `--supervisor-status-path` admission check remains authoritative: when the supervisor is not `COLLECTING`, the OOS binary renders persisted counters and supervisor state but does not admit, trigger, or settle new samples.
+Start `shock_candidate_oos` once after the liquidity endpoint and health supervisor are available. Keep it alive for the launcher lifetime. The existing `--supervisor-status-path` admission check remains authoritative: when the supervisor is not `COLLECTING`, the OOS binary renders persisted counters and supervisor state but does not admit, trigger, or settle new samples. A read-only snapshot poll continues updating market liveness and the trade spinner while admission is closed; those trades never enter causal feature history.
 
 The launcher continues supervising the five-feed producer and the health supervisor. If the supervisor process exits, the OOS process remains alive but its status file becomes stale and its internal fail-closed admission rejects new work. The launcher restarts the supervisor with bounded backoff. If the OOS process itself exits, the launcher restarts it with bounded backoff without changing the quality gate.
 
 ## Terminal Contract
 
 - The terminal is owned by `shock_candidate_oos` after startup.
-- The existing multi-lane output remains visible: trade baseline, Wall joint, V6 OOS, historical reference, event state, and market spinner.
-- Warmup or degraded state appears only in the renderer's compact runtime-status row.
+- Four sample-target bars remain visible: trade baseline, Wall joint, V6 historical recomputation, and qualified V6 live OOS. Counts beyond the 1,000-sample research target remain visible while the percentage is capped at 100%.
+- Event quality counts and the market spinner remain visible.
+- Warmup or degraded state appears only as a compact state, frozen/open, and recovery row. Detailed blockers stay in Trace.
 - The launcher prints only lifecycle transitions such as process start, restart, and fatal failure; it does not render a competing gate line.
 
 ## Safety Invariants

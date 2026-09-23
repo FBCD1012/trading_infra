@@ -641,6 +641,81 @@ fn settlement_status(
         })
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_progress_snapshot(
+    status: &str,
+    observations: &[ShockObservation],
+    settled_ids: &BTreeSet<String>,
+    rejection_rows: &[ShockRejectionV1],
+    market_spinner_index: usize,
+    market_stalled_ms: Option<i64>,
+    supervisor: Option<SupervisorProgressSnapshot>,
+    failed_retest_runtime: Option<&FailedRetestRuntimeV1>,
+) -> ProgressSnapshot {
+    let rejection_summary = summarize_rejections(rejection_rows);
+    let observed_ids = observations
+        .iter()
+        .map(|observation| observation.event_id.clone())
+        .collect::<BTreeSet<_>>();
+    let (pending_settlements, unavailable_settlements) =
+        settlement_status(&observed_ids, settled_ids, &rejection_summary);
+    let wall_observation_ids = observations
+        .iter()
+        .filter(|observation| observation.dynamic_wall.is_some())
+        .map(|observation| observation.event_id.clone())
+        .collect::<BTreeSet<_>>();
+    let wall_settlements = wall_observation_ids.intersection(settled_ids).count();
+    let wall_quarantined = wall_observation_ids
+        .intersection(&rejection_summary.unavailable_settlement_ids)
+        .count();
+    let wall_pending_settlements = wall_observation_ids
+        .len()
+        .saturating_sub(wall_settlements)
+        .saturating_sub(wall_quarantined);
+    ProgressSnapshot {
+        status: status.into(),
+        observations: observations.len(),
+        settlements: settled_ids.len(),
+        pending_settlements,
+        unavailable_settlements,
+        wall_settlements,
+        wall_pending_settlements,
+        wall_quarantined,
+        trade_only_observations: observations
+            .len()
+            .saturating_sub(wall_observation_ids.len()),
+        triggers: observations.iter().filter(|row| row.triggered).count(),
+        market_spinner_index,
+        market_stalled_ms,
+        supervisor,
+        failed_retest: failed_retest_runtime.map(FailedRetestRuntimeV1::progress),
+    }
+}
+
+fn emit_progress_snapshot(
+    progress: ProgressSnapshot,
+    interactive: bool,
+    progress_line_open: &mut bool,
+    last_progress: &mut Option<ProgressSnapshot>,
+) -> Result<bool> {
+    if !should_emit_progress(last_progress.as_ref(), &progress) {
+        return Ok(false);
+    }
+    if interactive {
+        write!(
+            io::stdout(),
+            "{}",
+            terminal_progress_frame(&progress, *progress_line_open)
+        )?;
+        io::stdout().flush()?;
+        *progress_line_open = true;
+    } else {
+        writeln!(io::stdout(), "{}", progress_line(&progress))?;
+    }
+    *last_progress = Some(progress);
+    Ok(true)
+}
+
 fn trade_events(trades: &BTreeMap<u64, AggTradeSnapshot>) -> Vec<TradeEvent> {
     trades
         .values()
@@ -938,6 +1013,44 @@ fn main() -> Result<()> {
                 observed_from_ms = now;
             }
             admission_was_open = false;
+            let market_stalled_ms = match client.fetch_fresh(now, DEADLINE_MS) {
+                Ok(facts) => {
+                    let latest_trade_id = facts
+                        .recent_agg_trades
+                        .iter()
+                        .filter_map(|trade| trade.aggregate_trade_id)
+                        .max();
+                    (last_market_trade_id, market_spinner_index) = advance_market_spinner(
+                        last_market_trade_id,
+                        latest_trade_id,
+                        market_spinner_index,
+                    );
+                    facts
+                        .recent_agg_trades
+                        .iter()
+                        .max_by_key(|trade| trade.ts)
+                        .map(|trade| now.saturating_sub(trade.ts.timestamp_millis()))
+                        .filter(|age_ms| *age_ms > 2_000)
+                        .map(|age_ms| age_ms / 100 * 100)
+                }
+                Err(_) => Some(now.saturating_sub(observed_from_ms)),
+            };
+            let progress = build_progress_snapshot(
+                "WAITING_FOR_FULL_GRADE",
+                &observations,
+                &settled_ids,
+                &rejection_rows,
+                market_spinner_index,
+                market_stalled_ms,
+                supervisor_progress,
+                failed_retest_runtime.as_ref(),
+            );
+            emit_progress_snapshot(
+                progress,
+                interactive,
+                &mut progress_line_open,
+                &mut last_progress,
+            )?;
             thread::sleep(Duration::from_millis(args.interval_ms));
             continue;
         }
@@ -1197,69 +1310,34 @@ fn main() -> Result<()> {
         } else {
             "COLLECTING"
         };
-        let rejection_summary = summarize_rejections(&rejection_rows);
-        let (pending_settlements, unavailable_settlements) =
-            settlement_status(&observed_ids, &settled_ids, &rejection_summary);
-        let wall_observation_ids = observations
-            .iter()
-            .filter(|observation| observation.dynamic_wall.is_some())
-            .map(|observation| observation.event_id.clone())
-            .collect::<BTreeSet<_>>();
-        let wall_settlements = wall_observation_ids.intersection(&settled_ids).count();
-        let wall_quarantined = wall_observation_ids
-            .intersection(&rejection_summary.unavailable_settlement_ids)
-            .count();
-        let wall_pending_settlements = wall_observation_ids
-            .len()
-            .saturating_sub(wall_settlements)
-            .saturating_sub(wall_quarantined);
-        let progress = ProgressSnapshot {
-            status: status.into(),
-            observations: observations.len(),
-            settlements: settlements.len(),
-            pending_settlements,
-            unavailable_settlements,
-            wall_settlements,
-            wall_pending_settlements,
-            wall_quarantined,
-            trade_only_observations: observations
-                .len()
-                .saturating_sub(wall_observation_ids.len()),
-            triggers: observations.iter().filter(|row| row.triggered).count(),
+        let progress = build_progress_snapshot(
+            status,
+            &observations,
+            &settled_ids,
+            &rejection_rows,
             market_spinner_index,
             market_stalled_ms,
-            supervisor: supervisor_progress.clone(),
-            failed_retest: failed_retest_runtime
-                .as_ref()
-                .map(FailedRetestRuntimeV1::progress),
-        };
-        if should_emit_progress(last_progress.as_ref(), &progress) {
-            let line = progress_line(&progress);
-            if interactive {
-                write!(
-                    io::stdout(),
-                    "{}",
-                    terminal_progress_frame(&progress, progress_line_open)
-                )?;
-                io::stdout().flush()?;
-                progress_line_open = true;
-            } else {
-                writeln!(io::stdout(), "{line}")?;
-            }
-            if last_progress
-                .as_ref()
-                .is_none_or(|previous| previous.status != progress.status)
-            {
-                module.health(
-                    if status == "COLLECTING" {
-                        HealthState::Healthy
-                    } else {
-                        HealthState::Starting
-                    },
-                    status,
-                );
-            }
-            last_progress = Some(progress);
+            supervisor_progress,
+            failed_retest_runtime.as_ref(),
+        );
+        let status_changed = last_progress
+            .as_ref()
+            .is_none_or(|previous| previous.status != progress.status);
+        if emit_progress_snapshot(
+            progress,
+            interactive,
+            &mut progress_line_open,
+            &mut last_progress,
+        )? && status_changed
+        {
+            module.health(
+                if status == "COLLECTING" {
+                    HealthState::Healthy
+                } else {
+                    HealthState::Starting
+                },
+                status,
+            );
         }
         if interactive {
             std::io::stdout().flush()?;

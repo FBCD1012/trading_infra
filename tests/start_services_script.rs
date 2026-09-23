@@ -49,7 +49,7 @@ fn production_research_launchers_share_one_binance_rest_gateway() {
 }
 
 #[test]
-fn shock_oos_launcher_pauses_derived_sampling_but_preserves_raw_tape() {
+fn shock_oos_launcher_keeps_multilane_cli_alive_while_admission_is_closed() {
     let launcher = fs::read_to_string("scripts/start_shock_candidate_oos_live.sh").unwrap();
     let helper = fs::read_to_string("scripts/lib/shock_oos_supervisor.sh").unwrap();
     for required in [
@@ -58,11 +58,11 @@ fn shock_oos_launcher_pauses_derived_sampling_but_preserves_raw_tape() {
         "SHOCK_OOS_RECOVERY_STABLE_MS",
         "shock_oos_read_state",
         "start_health_supervisor",
+        "start_oos",
         "start_owned_liquidity",
         "liquidity_restart_attempt",
-        "probe_failures",
-        "oos_should_run",
-        "联合OOS停止派生样本；五流Raw Tape继续采集",
+        "oos_restart_attempt",
+        "多链CLI已启动",
         "Raw Tape进程退出",
         "/v1/liquidity/health",
         "/v2/liquidity/health",
@@ -73,8 +73,20 @@ fn shock_oos_launcher_pauses_derived_sampling_but_preserves_raw_tape() {
             "missing Shock OOS supervision contract: {required}"
         );
     }
-    assert!(launcher.contains("stop_process_tree \"$OOS_PID\""));
+    assert!(launcher.contains("start_health_supervisor\nstart_oos"));
+    assert_eq!(
+        launcher.matches("stop_process_tree \"$OOS_PID\"").count(),
+        1,
+        "OOS may be stopped only by final process-tree cleanup"
+    );
+    assert!(!launcher.contains("联合OOS停止派生样本"));
+    assert!(!launcher.contains("shock_oos_gate_line"));
     assert!(!launcher.contains("实时成交源持续不可用，停止OOS"));
+    let oos = fs::read_to_string("crates/trading-research/src/bin/shock_candidate_oos.rs").unwrap();
+    assert!(
+        oos.contains("emit_progress_snapshot("),
+        "closed admission must still render the authoritative multi-lane snapshot"
+    );
     for path in [
         "scripts/start_shock_candidate_oos_live.sh",
         "scripts/lib/shock_oos_supervisor.sh",
