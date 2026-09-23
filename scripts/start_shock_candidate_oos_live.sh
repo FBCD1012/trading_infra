@@ -27,6 +27,7 @@ OOS_BINARY="${SHOCK_OOS_BINARY:-$RUNTIME_ROOT/target/release/shock_candidate_oos
 HISTORY_REPLAY_BINARY="${FAILED_RETEST_HISTORY_REPLAY_BINARY:-$RUNTIME_ROOT/target/release/replay_failed_retest_v6}"
 SHOCK_OOS_SUPERVISOR_BINARY="${SHOCK_OOS_SUPERVISOR_BINARY:-$RUNTIME_ROOT/target/release/shock_oos_health_probe}"
 UPSTREAM_LOG="${SHOCK_OOS_UPSTREAM_LOG:-$RUNTIME_ROOT/logs/shock_candidate_upstream.log}"
+SUPERVISOR_LOG="${SHOCK_OOS_SUPERVISOR_LOG:-$RUNTIME_ROOT/logs/shock_candidate_supervisor.log}"
 STARTUP_TIMEOUT_SEC="${SHOCK_OOS_STARTUP_TIMEOUT_SEC:-180}"
 SHOCK_OOS_DEGRADED_GRACE_MS="${SHOCK_OOS_DEGRADED_GRACE_MS:-10000}"
 SHOCK_OOS_RECOVERY_STABLE_MS="${SHOCK_OOS_RECOVERY_STABLE_MS:-30000}"
@@ -36,13 +37,14 @@ SHOCK_OOS_SUPERVISOR_STATUS="$SHOCK_OOS_SUPERVISOR_DIR/status.json"
 SHOCK_OOS_LIQUIDITY_HEALTH_URL="http://${BIND_ADDR}/v1/liquidity/health"
 SHOCK_OOS_WALL_HEALTH_URL="http://${BIND_ADDR}/v2/liquidity/health"
 SHOCK_OOS_GATEWAY_STATUS_URL="http://${GATEWAY_BIND}/v1/status"
-GATEWAY_PID=""; GATEWAY_OWNED=0; LIQUIDITY_PID=""; LIQUIDITY_OWNED=0; OOS_PID=""
+GATEWAY_PID=""; GATEWAY_OWNED=0; LIQUIDITY_PID=""; LIQUIDITY_OWNED=0; SUPERVISOR_PID=""; OOS_PID=""
 
 cleanup() {
   local status=$?
   begin_process_cleanup
-  arm_force_cleanup_on_second_signal "$OOS_PID" "${LIQUIDITY_PID:-}" "${GATEWAY_PID:-}"
+  arm_force_cleanup_on_second_signal "$OOS_PID" "$SUPERVISOR_PID" "${LIQUIDITY_PID:-}" "${GATEWAY_PID:-}"
   [[ -z "$OOS_PID" ]] || stop_process_tree "$OOS_PID" 5
+  [[ -z "$SUPERVISOR_PID" ]] || stop_process_tree "$SUPERVISOR_PID" 5
   if ((LIQUIDITY_OWNED == 1)) && [[ -n "$LIQUIDITY_PID" ]]; then stop_process_tree "$LIQUIDITY_PID" 45; fi
   binance_rest_gateway_stop_owned
   exit "$status"
@@ -97,6 +99,22 @@ start_owned_liquidity() {
   printf '[启动] 五流行情与Raw Tape事实源 · pid=%s\n' "$LIQUIDITY_PID"
 }
 
+start_health_supervisor() {
+  mkdir -p "$SHOCK_OOS_SUPERVISOR_DIR" "$(dirname "$SUPERVISOR_LOG")"
+  "$SHOCK_OOS_SUPERVISOR_BINARY" \
+    --session-id "$TRADING_SESSION_ID" \
+    --liquidity-health-url "$SHOCK_OOS_LIQUIDITY_HEALTH_URL" \
+    --wall-health-url "$SHOCK_OOS_WALL_HEALTH_URL" \
+    --gateway-status-url "$SHOCK_OOS_GATEWAY_STATUS_URL" \
+    --state-path "$SHOCK_OOS_SUPERVISOR_STATE" \
+    --output-path "$SHOCK_OOS_SUPERVISOR_STATUS" \
+    --degraded-grace-ms "$SHOCK_OOS_DEGRADED_GRACE_MS" \
+    --recovery-stable-ms "$SHOCK_OOS_RECOVERY_STABLE_MS" \
+    --watch --interval-ms 1000 >"$SUPERVISOR_LOG" 2>&1 &
+  SUPERVISOR_PID=$!
+  printf '[启动] OOS质量监督器 · pid=%s\n' "$SUPERVISOR_PID"
+}
+
 if source_endpoint_available; then
   printf '[复用] 已有行情与Raw Tape事实源\n'
 else
@@ -111,8 +129,8 @@ until source_endpoint_available; do
   sleep 1; waited=$((waited + 1))
 done
 
-mkdir -p "$SHOCK_OOS_SUPERVISOR_DIR"
-last_phase=""; last_blockers=""; gate_line_open=0; probe_failures=0; liquidity_restart_attempt=0
+start_health_supervisor
+last_phase=""; last_blockers=""; gate_line_open=0; probe_failures=0; liquidity_restart_attempt=0; supervisor_restart_attempt=0
 while true; do
   if ((LIQUIDITY_OWNED == 1)) && ! process_is_running "$LIQUIDITY_PID"; then
     restart_delay=$((5 << liquidity_restart_attempt))
@@ -125,7 +143,21 @@ while true; do
     start_owned_liquidity
     continue
   fi
-  state_json="$(shock_oos_probe 2>/dev/null || true)"
+  if ! process_is_running "$SUPERVISOR_PID"; then
+    if [[ -n "$OOS_PID" ]] && process_is_running "$OOS_PID"; then
+      printf '[暂停] 质量监督器退出；联合OOS停止派生样本，Raw Tape继续\n' >&2
+      stop_process_tree "$OOS_PID" 15
+      OOS_PID=""
+    fi
+    restart_delay=$((5 << supervisor_restart_attempt))
+    ((restart_delay <= 60)) || restart_delay=60
+    if ((supervisor_restart_attempt < 4)); then supervisor_restart_attempt=$((supervisor_restart_attempt + 1)); fi
+    printf '[恢复] OOS质量监督器退出 · %ss后自动重启 · 查看 %s\n' "$restart_delay" "$SUPERVISOR_LOG" >&2
+    interruptible_sleep "$restart_delay"
+    start_health_supervisor
+    continue
+  fi
+  state_json="$(shock_oos_read_state 2>/dev/null || true)"
   if [[ -z "$state_json" ]]; then
     probe_failures=$((probe_failures + 1))
     phase="PROBE_GRACE"; blockers="HEALTH_PROBE_FAILED"
@@ -137,6 +169,7 @@ while true; do
     fi
   else
     probe_failures=0
+    supervisor_restart_attempt=0
     phase="$(printf '%s' "$state_json" | shock_oos_state_field phase)"
     if [[ "$phase" == "COLLECTING" ]]; then liquidity_restart_attempt=0; fi
     should_run="$(printf '%s' "$state_json" | shock_oos_state_bool oos_should_run)"
