@@ -114,6 +114,7 @@ impl LiquidityRuntime {
 pub struct LiquidityWatchHandle {
     analysis_validity: Option<crate::liquidity_analysis_worker::AnalysisValidity>,
     trade_observer: Option<crate::liquidity_feed_observability::FeedObserver>,
+    feed_observers: Vec<crate::liquidity_feed_observability::FeedObserver>,
     snapshot_rx: watch::Receiver<LiquidityEngineSnapshot>,
     event_rx: broadcast::Receiver<LiquidityApiEventV1>,
     event_tx: broadcast::Sender<LiquidityApiEventV1>,
@@ -126,6 +127,7 @@ impl Clone for LiquidityWatchHandle {
     fn clone(&self) -> Self {
         Self {
             trade_observer: self.trade_observer.clone(),
+            feed_observers: self.feed_observers.clone(),
             analysis_validity: self.analysis_validity.clone(),
             snapshot_rx: self.snapshot_rx.clone(),
             event_rx: self.event_tx.subscribe(),
@@ -158,6 +160,27 @@ impl LiquidityWatchHandle {
         self
     }
 
+    pub fn with_feed_observers(
+        mut self,
+        observers: Vec<crate::liquidity_feed_observability::FeedObserver>,
+    ) -> Self {
+        self.feed_observers = observers;
+        self
+    }
+
+    pub fn feed_transport_snapshots(
+        &self,
+    ) -> std::collections::BTreeMap<String, trading_core::liquidity_service::MarketFeedTransportV1>
+    {
+        self.feed_observers
+            .iter()
+            .map(|observer| {
+                let snapshot = observer.market_transport_snapshot();
+                (snapshot.feed.clone(), snapshot)
+            })
+            .collect()
+    }
+
     pub fn agg_trade_transport(
         &self,
     ) -> Option<trading_core::liquidity_service::AggTradeTransportV1> {
@@ -174,6 +197,7 @@ impl LiquidityWatchHandle {
     ) -> Self {
         Self {
             trade_observer: None,
+            feed_observers: Vec::new(),
             analysis_validity: None,
             snapshot_rx,
             event_rx: event_tx.subscribe(),
@@ -257,6 +281,7 @@ impl LiquidityWatchHandle {
         let (wall_v2_event_tx, _) = broadcast::channel(1);
         Self {
             trade_observer: None,
+            feed_observers: Vec::new(),
             analysis_validity: None,
             snapshot_rx,
             event_rx: event_tx.subscribe(),

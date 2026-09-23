@@ -229,6 +229,16 @@ pub struct AggTradeTransportV1 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MarketFeedTransportV1 {
+    pub schema_version: String,
+    pub feed: String,
+    pub observed_at_ms: i64,
+    pub connected: bool,
+    pub connected_at_ms: Option<i64>,
+    pub outage_started_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LiquidityApiSnapshotV1 {
     pub schema_version: String,
     pub generated_at: DateTime<Utc>,

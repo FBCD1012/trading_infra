@@ -65,6 +65,7 @@ fn healthy(now: chrono::DateTime<Utc>) -> LiquidityServiceHealthV1 {
             "agg_trade".to_owned(),
             "book_ticker".to_owned(),
         ],
+        feed_transports: Default::default(),
         high_confidence_ready: true,
         missing_feeds: Vec::new(),
         latest_orderbook_status: OrderBookStatus::Ready,

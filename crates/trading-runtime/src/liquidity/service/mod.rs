@@ -103,12 +103,19 @@ impl LiquidityEngineHandle {
 
     pub fn health(&self) -> LiquidityServiceHealthV1 {
         let snapshot = self.latest_snapshot();
-        build_liquidity_service_health(
+        let mut health = build_liquidity_service_health(
             liquidity_health_policy(&self.config),
             &snapshot,
             self.started_at,
             Utc::now(),
-        )
+        );
+        health.feed_transports = self.inner.feed_transport_snapshots();
+        health.feeds_connected = health
+            .feed_transports
+            .iter()
+            .filter_map(|(feed, transport)| transport.connected.then(|| feed.clone()))
+            .collect();
+        health
     }
 
     #[cfg(test)]

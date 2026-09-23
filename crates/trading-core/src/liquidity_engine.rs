@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -10,8 +12,8 @@ use crate::{
         AggTradeSnapshot, BookTickerSnapshot, ClosedKlineHealthV1, HighSignalDisplayMode,
         HighSignalSnapshot, LiquidityApiEventPayloadV1, LiquidityApiEventV1,
         LiquidityApiSnapshotV1, LiquidityEventKind, LiquidityLatencySnapshot,
-        LiquiditySnapshotPayloadV1, MarketClockSnapshot, OrderBookStatusChangeEvent,
-        PinnedHighSignalSnapshot, WallQualityChangeEvent,
+        LiquiditySnapshotPayloadV1, MarketClockSnapshot, MarketFeedTransportV1,
+        OrderBookStatusChangeEvent, PinnedHighSignalSnapshot, WallQualityChangeEvent,
     },
     open_interest::{OpenInterestAvailabilityV1, OpenInterestErrorKindV1, OpenInterestSnapshotV1},
     realized_volatility::RealizedVolatilitySnapshot,
@@ -91,6 +93,8 @@ pub struct LiquidityServiceHealthV1 {
     pub refresh_ms: u64,
     pub engine_started_at: DateTime<Utc>,
     pub feeds_connected: Vec<String>,
+    #[serde(default)]
+    pub feed_transports: BTreeMap<String, MarketFeedTransportV1>,
     pub high_confidence_ready: bool,
     pub missing_feeds: Vec<String>,
     pub latest_orderbook_status: OrderBookStatus,
@@ -232,6 +236,7 @@ pub fn build_liquidity_service_health(
         .into_iter()
         .filter_map(|(name, feed)| feed_latency_is_usable(feed).then(|| name.to_string()))
         .collect(),
+        feed_transports: BTreeMap::new(),
         high_confidence_ready: high_confidence_liquidity_ready(policy, snapshot),
         missing_feeds,
         latest_orderbook_status: snapshot.snapshot.orderbook_status,

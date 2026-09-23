@@ -36,6 +36,7 @@ pub mod risk_report;
 pub mod ruleset;
 pub mod shock_absorption_v2;
 pub mod shock_candidate_oos;
+pub mod shock_oos_quality;
 pub mod shock_oos_supervisor;
 pub mod shock_response;
 pub mod ten_minute_candidates;

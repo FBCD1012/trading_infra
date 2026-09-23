@@ -49,6 +49,41 @@ fn production_research_launchers_share_one_binance_rest_gateway() {
 }
 
 #[test]
+fn shock_oos_launcher_pauses_derived_sampling_but_preserves_raw_tape() {
+    let launcher = fs::read_to_string("scripts/start_shock_candidate_oos_live.sh").unwrap();
+    let helper = fs::read_to_string("scripts/lib/shock_oos_supervisor.sh").unwrap();
+    for required in [
+        "shock_oos_health_probe",
+        "SHOCK_OOS_DEGRADED_GRACE_MS",
+        "SHOCK_OOS_RECOVERY_STABLE_MS",
+        "shock_oos_probe",
+        "oos_should_run",
+        "联合OOS停止派生样本；五流Raw Tape继续采集",
+        "/v1/liquidity/health",
+        "/v2/liquidity/health",
+        "/v1/status",
+    ] {
+        assert!(
+            launcher.contains(required) || helper.contains(required),
+            "missing Shock OOS supervision contract: {required}"
+        );
+    }
+    assert!(launcher.contains("stop_process_tree \"$OOS_PID\""));
+    assert!(!launcher.contains("实时成交源持续不可用，停止OOS"));
+    for path in [
+        "scripts/start_shock_candidate_oos_live.sh",
+        "scripts/lib/shock_oos_supervisor.sh",
+    ] {
+        let output = Command::new("bash").args(["-n", path]).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{path}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
 fn m4_future_oos_launcher_is_prebuilt_isolated_and_fail_closed() {
     let path = "scripts/start_ten_minute_m4_future_oos.sh";
     let script = fs::read_to_string(path).expect("M4 future OOS launcher should exist");

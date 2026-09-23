@@ -1807,6 +1807,7 @@ dependencies = [
  "chrono",
  "clap",
  "flate2",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",

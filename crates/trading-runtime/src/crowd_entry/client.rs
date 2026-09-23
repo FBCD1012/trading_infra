@@ -356,6 +356,7 @@ mod tests {
             refresh_ms: 200,
             engine_started_at: Utc::now(),
             feeds_connected: vec!["depth".to_owned(), "agg_trade".to_owned()],
+            feed_transports: Default::default(),
             high_confidence_ready: ready,
             missing_feeds: if ready {
                 Vec::new()

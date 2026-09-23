@@ -165,6 +165,13 @@ pub async fn watch(
         feed_symbol,
         &urls.book_ticker,
     );
+    let feed_observers = vec![
+        futures_observer.clone(),
+        depth_observer.clone(),
+        trade_observer.clone(),
+        liquidation_observer.clone(),
+        book_ticker_observer.clone(),
+    ];
     let (tape_boundary_tx, mut tape_boundary_rx) = mpsc::channel(64);
 
     let (market_tape_set, market_tape_guard) = match &policy.market_tape {
@@ -1298,6 +1305,7 @@ pub async fn watch(
         ),
     )
     .with_trade_observer(trade_observer)
+    .with_feed_observers(feed_observers)
     .with_analysis_validity(analysis_validity))
 }
 

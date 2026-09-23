@@ -4,6 +4,7 @@
 //! ingestion, model math, trigger thresholds, or settlement labels.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 pub const SUPERVISOR_PROTOCOL: &str = "shock_oos_supervisor.v1";
 
@@ -158,9 +159,7 @@ impl SupervisorState {
         let full_grade = quality.full_grade();
         let blockers = quality.effective_blockers();
         match self.phase {
-            SupervisorPhase::WarmingUp
-            | SupervisorPhase::Paused
-            | SupervisorPhase::Cooldown => {
+            SupervisorPhase::WarmingUp | SupervisorPhase::Paused | SupervisorPhase::Cooldown => {
                 if full_grade {
                     self.enter_stabilizing(now_ms);
                 } else if let Some(until_ms) = active_cooldown(quality, now_ms) {
@@ -230,9 +229,9 @@ impl SupervisorState {
                     .recovery_stable_ms
                     .saturating_sub(now_ms.saturating_sub(self.stable_since_ms.unwrap_or(now_ms))),
             ),
-            SupervisorPhase::Paused | SupervisorPhase::Cooldown => {
-                self.retry_at_ms.map(|deadline| deadline.saturating_sub(now_ms))
-            }
+            SupervisorPhase::Paused | SupervisorPhase::Cooldown => self
+                .retry_at_ms
+                .map(|deadline| deadline.saturating_sub(now_ms)),
             SupervisorPhase::DegradedGrace => Some(
                 policy
                     .degraded_grace_ms
@@ -265,16 +264,15 @@ impl SupervisorState {
         self.accept_new_events = false;
     }
 
-    fn enter_paused(
-        &mut self,
-        now_ms: i64,
-        blockers: Vec<String>,
-        policy: &SupervisorPolicy,
-    ) {
+    fn enter_paused(&mut self, now_ms: i64, blockers: Vec<String>, policy: &SupervisorPolicy) {
         let index = self
             .retry_attempt
             .min(policy.retry_backoff_ms.len().saturating_sub(1));
-        let delay = policy.retry_backoff_ms.get(index).copied().unwrap_or(60_000);
+        let delay = policy
+            .retry_backoff_ms
+            .get(index)
+            .copied()
+            .unwrap_or(60_000);
         self.phase = SupervisorPhase::Paused;
         self.phase_since_ms = now_ms;
         self.stable_since_ms = None;
@@ -290,6 +288,100 @@ fn active_cooldown(quality: &MarketQualitySnapshot, now_ms: i64) -> Option<i64> 
     quality
         .rest_cooldown_until_ms
         .filter(|until_ms| *until_ms > now_ms)
+}
+
+pub fn quality_from_health_documents(
+    session_id: impl Into<String>,
+    now_ms: i64,
+    liquidity: &Value,
+    wall: &Value,
+    gateway: &Value,
+) -> MarketQualitySnapshot {
+    let connected = |feed: &str| {
+        liquidity
+            .pointer(&format!("/feed_transports/{feed}/connected"))
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| {
+                liquidity
+                    .get("feeds_connected")
+                    .and_then(Value::as_array)
+                    .is_some_and(|feeds| feeds.iter().any(|value| value.as_str() == Some(feed)))
+            })
+    };
+    let fresh = |field: &str| {
+        liquidity
+            .get(field)
+            .and_then(Value::as_i64)
+            .is_some_and(|age| (0..=2_000).contains(&age))
+    };
+    let futures_fallback = liquidity
+        .get("last_closed_kline_age_ms")
+        .and_then(Value::as_i64)
+        .is_some_and(|age| (0..=120_000).contains(&age))
+        && liquidity
+            .get("closed_kline_gap_count_10m")
+            .and_then(Value::as_u64)
+            .unwrap_or(1)
+            == 0;
+    let liquidation_fallback = liquidity
+        .get("liquidation_feed_observed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let feeds = RequiredFeedHealth {
+        depth: connected("depth") && fresh("last_depth_age_ms"),
+        agg_trade: connected("agg_trade") && fresh("last_agg_trade_age_ms"),
+        book_ticker: connected("book_ticker") && fresh("last_book_ticker_age_ms"),
+        futures: connected("futures") || futures_fallback,
+        liquidation_transport: connected("liquidation") || liquidation_fallback,
+    };
+    let wall_ready = wall
+        .get("wall_engine_warmed_up")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        && wall
+            .get("depth_sequence_continuous")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        && !wall
+            .get("persistence_paused_low_disk")
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+        && wall
+            .get("persistence_last_error")
+            .is_none_or(Value::is_null);
+    let liquidity_execution_grade = liquidity
+        .get("latest_execution_grade")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        && liquidity
+            .get("high_confidence_ready")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    let rest_cooldown_until_ms = gateway
+        .get("cooldown_until_ms")
+        .and_then(Value::as_i64)
+        .filter(|until_ms| *until_ms > now_ms);
+    let oi_ready = liquidity
+        .get("open_interest_fresh")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    MarketQualitySnapshot {
+        observed_at_ms: now_ms,
+        session_id: session_id.into(),
+        feeds,
+        liquidity_execution_grade,
+        wall_ready,
+        // The Liquidity service only publishes post-journal facts. A tape
+        // failure invalidates the affected feed generation and therefore the
+        // execution-grade checks above; it is not silently treated as live.
+        raw_tape_healthy: true,
+        raw_tape_lag_frames: 0,
+        raw_tape_gap_count: 0,
+        oi_ready,
+        rest_cooldown_until_ms,
+        blockers: Vec::new(),
+    }
 }
 
 #[cfg(test)]
@@ -403,5 +495,74 @@ mod tests {
         state.advance(&quality(100_000, true), 100_000, &policy);
         assert_eq!(state.phase, SupervisorPhase::Collecting);
         assert!(state.oos_should_run);
+    }
+
+    #[test]
+    fn health_documents_require_all_five_transports_but_not_fresh_liquidations() {
+        let transports = serde_json::json!({
+            "depth": {"connected": true},
+            "agg_trade": {"connected": true},
+            "book_ticker": {"connected": true},
+            "futures": {"connected": true},
+            "liquidation": {"connected": true}
+        });
+        let liquidity = serde_json::json!({
+            "feed_transports": transports,
+            "latest_execution_grade": true,
+            "high_confidence_ready": true,
+            "last_depth_age_ms": 20,
+            "last_agg_trade_age_ms": 30,
+            "last_book_ticker_age_ms": 40,
+            "liquidation_feed_fresh": false,
+            "open_interest_fresh": false
+        });
+        let wall = serde_json::json!({
+            "wall_engine_warmed_up": true,
+            "depth_sequence_continuous": true,
+            "persistence_paused_low_disk": false,
+            "persistence_last_error": null
+        });
+        let quality = quality_from_health_documents(
+            "session-a",
+            10_000,
+            &liquidity,
+            &wall,
+            &serde_json::json!({"cooldown_until_ms": null}),
+        );
+        assert!(quality.full_grade());
+        assert!(!quality.oi_ready, "OI is diagnostic, not an admission gate");
+    }
+
+    #[test]
+    fn health_documents_surface_gateway_cooldown_and_missing_feed() {
+        let liquidity = serde_json::json!({
+            "feed_transports": {
+                "depth": {"connected": false},
+                "agg_trade": {"connected": true},
+                "book_ticker": {"connected": true},
+                "futures": {"connected": true},
+                "liquidation": {"connected": true}
+            },
+            "latest_execution_grade": false,
+            "high_confidence_ready": false,
+            "last_depth_age_ms": 3000,
+            "last_agg_trade_age_ms": 20,
+            "last_book_ticker_age_ms": 20
+        });
+        let quality = quality_from_health_documents(
+            "session-a",
+            10_000,
+            &liquidity,
+            &serde_json::json!({}),
+            &serde_json::json!({"cooldown_until_ms": 90_000}),
+        );
+        assert!(!quality.full_grade());
+        assert!(!quality.feeds.depth);
+        assert_eq!(quality.rest_cooldown_until_ms, Some(90_000));
+        assert!(
+            quality
+                .effective_blockers()
+                .contains(&"DEPTH_UNAVAILABLE".into())
+        );
     }
 }

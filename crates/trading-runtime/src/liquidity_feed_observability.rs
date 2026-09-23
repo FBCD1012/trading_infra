@@ -236,18 +236,36 @@ pub struct FeedObserver {
 }
 
 impl FeedObserver {
-    /// Share the existing connection lifecycle with research consumers, without
-    /// creating a second observer or equating socket liveness with data freshness.
-    pub fn transport_snapshot(&self) -> trading_core::liquidity_service::AggTradeTransportV1 {
+    pub const fn feed(&self) -> MarketFeed {
+        self.feed
+    }
+
+    pub fn market_transport_snapshot(
+        &self,
+    ) -> trading_core::liquidity_service::MarketFeedTransportV1 {
         self.with_state(
-            |state| trading_core::liquidity_service::AggTradeTransportV1 {
-                schema_version: "agg_trade_transport.v1".into(),
+            |state| trading_core::liquidity_service::MarketFeedTransportV1 {
+                schema_version: "market_feed_transport.v1".into(),
+                feed: self.feed.as_str().into(),
                 observed_at_ms: now_ms(),
                 connected: state.health == FeedHealth::Healthy,
                 connected_at_ms: state.connected_at_ms,
                 outage_started_ms: state.outage_started_ms,
             },
         )
+    }
+
+    /// Share the existing connection lifecycle with research consumers, without
+    /// creating a second observer or equating socket liveness with data freshness.
+    pub fn transport_snapshot(&self) -> trading_core::liquidity_service::AggTradeTransportV1 {
+        let transport = self.market_transport_snapshot();
+        trading_core::liquidity_service::AggTradeTransportV1 {
+            schema_version: "agg_trade_transport.v1".into(),
+            observed_at_ms: transport.observed_at_ms,
+            connected: transport.connected,
+            connected_at_ms: transport.connected_at_ms,
+            outage_started_ms: transport.outage_started_ms,
+        }
     }
 
     pub fn new(

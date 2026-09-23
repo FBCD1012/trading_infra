@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT_DIR/scripts/lib/process_tree.sh"
 source "$ROOT_DIR/scripts/lib/binance_rest_gateway.sh"
+source "$ROOT_DIR/scripts/lib/shock_oos_supervisor.sh"
 RUNTIME_ROOT="${TRADING_RUNTIME_ROOT:-/Users/dongqing/trading_system}"
 export TRADING_RUNTIME_ROOT="$RUNTIME_ROOT"
 export TRADING_SESSION_ID="${TRADING_SESSION_ID:-shock-oos-$(date -u +%Y%m%dT%H%M%SZ)-$$-${RANDOM}}"
@@ -24,8 +25,17 @@ GATEWAY_BINARY="${BINANCE_REST_GATEWAY_BINARY:-$RUNTIME_ROOT/target/release/bina
 LIQUIDITY_BINARY="${SHOCK_OOS_LIQUIDITY_BINARY:-$RUNTIME_ROOT/target/release/trading_system}"
 OOS_BINARY="${SHOCK_OOS_BINARY:-$RUNTIME_ROOT/target/release/shock_candidate_oos}"
 HISTORY_REPLAY_BINARY="${FAILED_RETEST_HISTORY_REPLAY_BINARY:-$RUNTIME_ROOT/target/release/replay_failed_retest_v6}"
+SHOCK_OOS_SUPERVISOR_BINARY="${SHOCK_OOS_SUPERVISOR_BINARY:-$RUNTIME_ROOT/target/release/shock_oos_health_probe}"
 UPSTREAM_LOG="${SHOCK_OOS_UPSTREAM_LOG:-$RUNTIME_ROOT/logs/shock_candidate_upstream.log}"
 STARTUP_TIMEOUT_SEC="${SHOCK_OOS_STARTUP_TIMEOUT_SEC:-180}"
+SHOCK_OOS_DEGRADED_GRACE_MS="${SHOCK_OOS_DEGRADED_GRACE_MS:-10000}"
+SHOCK_OOS_RECOVERY_STABLE_MS="${SHOCK_OOS_RECOVERY_STABLE_MS:-30000}"
+SHOCK_OOS_SUPERVISOR_DIR="${SHOCK_OOS_SUPERVISOR_DIR:-$RUNTIME_ROOT/logs/shock_candidate_supervisor_v1}"
+SHOCK_OOS_SUPERVISOR_STATE="$SHOCK_OOS_SUPERVISOR_DIR/state.json"
+SHOCK_OOS_SUPERVISOR_STATUS="$SHOCK_OOS_SUPERVISOR_DIR/status.json"
+SHOCK_OOS_LIQUIDITY_HEALTH_URL="http://${BIND_ADDR}/v1/liquidity/health"
+SHOCK_OOS_WALL_HEALTH_URL="http://${BIND_ADDR}/v2/liquidity/health"
+SHOCK_OOS_GATEWAY_STATUS_URL="http://${GATEWAY_BIND}/v1/status"
 GATEWAY_PID=""; GATEWAY_OWNED=0; LIQUIDITY_PID=""; LIQUIDITY_OWNED=0; OOS_PID=""
 
 cleanup() {
@@ -45,6 +55,7 @@ trap 'exit 130' INT TERM HUP
 [[ -f "$CONFIG_PATH" ]] || { printf '[失败] 配置不存在: %s\n' "$CONFIG_PATH" >&2; exit 78; }
 [[ -x "$LIQUIDITY_BINARY" ]] || { printf '[失败] Liquidity二进制不存在: %s\n' "$LIQUIDITY_BINARY" >&2; exit 78; }
 [[ -x "$OOS_BINARY" ]] || { printf '[失败] OOS二进制不存在: %s\n' "$OOS_BINARY" >&2; exit 78; }
+[[ -x "$SHOCK_OOS_SUPERVISOR_BINARY" ]] || { printf '[失败] OOS质量监督器不存在: %s\n' "$SHOCK_OOS_SUPERVISOR_BINARY" >&2; exit 78; }
 if [[ ! -f "$FAILED_RETEST_HISTORY_REPORT" ]]; then
   [[ ! -e "$FAILED_RETEST_HISTORY_OUTPUT_DIR" ]] || { printf '[失败] V6历史重算目录不完整: %s\n' "$FAILED_RETEST_HISTORY_OUTPUT_DIR" >&2; exit 78; }
   [[ -x "$HISTORY_REPLAY_BINARY" ]] || { printf '[失败] V6历史重算二进制不存在: %s\n' "$HISTORY_REPLAY_BINARY" >&2; exit 78; }
@@ -73,43 +84,59 @@ binance_rest_gateway_ensure "$CONFIG_PATH" "$STARTUP_TIMEOUT_SEC"
 GATEWAY_PID="$BINANCE_REST_GATEWAY_PID"; GATEWAY_OWNED="$BINANCE_REST_GATEWAY_OWNED"
 SNAPSHOT_URL="http://${BIND_ADDR}/v1/liquidity/snapshot"
 
-source_ready() {
-  curl --silent --show-error --max-time 3 "$SNAPSHOT_URL" 2>/dev/null | python3 -c '
-import json,sys,time,datetime
-try:
- b=json.load(sys.stdin); t=b["agg_trade_transport"]; rows=b["snapshot"]["recent_agg_trades"]
- now=int(time.time()*1000); generated=int(datetime.datetime.fromisoformat(b["generated_at"].replace("Z","+00:00")).timestamp()*1000)
- ok=b["schema_version"]=="v1" and b["symbol"]=="BTCUSDT" and t["schema_version"]=="agg_trade_transport.v1" and t["connected"] and t["outage_started_ms"] is None and rows and 0<=now-generated<=2000
- sys.exit(0 if ok else 2)
-except Exception: sys.exit(1)
-'
+source_endpoint_available() {
+  curl --silent --show-error --fail --max-time 3 "$SHOCK_OOS_LIQUIDITY_HEALTH_URL" >/dev/null 2>&1
 }
 
-if source_ready; then
-  printf '[复用] 已有实时aggTrade事实源\n'
+if source_endpoint_available; then
+  printf '[复用] 已有行情与Raw Tape事实源\n'
 else
   mkdir -p "$(dirname "$UPSTREAM_LOG")"
   TRADING_RUNTIME_ROOT="$RUNTIME_ROOT" BINANCE_REST_GATEWAY_URL="$BINANCE_REST_GATEWAY_URL" BINANCE_REST_CALLER_ID="shock-oos-liquidity" \
     "$LIQUIDITY_BINARY" liquidity-serve --config "$CONFIG_PATH" --bind "$BIND_ADDR" --interval-ms 500 >"$UPSTREAM_LOG" 2>&1 &
   LIQUIDITY_PID=$!; LIQUIDITY_OWNED=1
-  printf '[启动] 实时aggTrade事实源 · pid=%s\n' "$LIQUIDITY_PID"
+  printf '[启动] 五流行情与Raw Tape事实源 · pid=%s\n' "$LIQUIDITY_PID"
 fi
 
 waited=0
-until source_ready; do
+until source_endpoint_available; do
   if ((LIQUIDITY_OWNED == 1)); then process_is_running "$LIQUIDITY_PID" || { tail -n 30 "$UPSTREAM_LOG" >&2 || true; exit 1; }; fi
-  ((waited < STARTUP_TIMEOUT_SEC)) || { printf '[失败] 成交流预热超时\n' >&2; exit 1; }
-  if ((waited == 0 || waited % 10 == 0)); then printf '[预热] 等待实时成交 · %ss/%ss\n' "$waited" "$STARTUP_TIMEOUT_SEC"; fi
+  ((waited < STARTUP_TIMEOUT_SEC)) || { printf '[失败] 行情健康接口启动超时\n' >&2; exit 1; }
+  if ((waited == 0 || waited % 10 == 0)); then printf '[预热] 等待行情健康接口 · %ss/%ss\n' "$waited" "$STARTUP_TIMEOUT_SEC"; fi
   sleep 1; waited=$((waited + 1))
 done
 
-"$OOS_BINARY" "${OOS_ARGS[@]}" --liquidity-url "$SNAPSHOT_URL" &
-OOS_PID=$!
-status=0; failures=0
-while process_is_running "$OOS_PID"; do
-  if source_ready; then failures=0; else failures=$((failures+1)); fi
-  if ((failures >= 6)); then printf '[失败] 实时成交源持续不可用，停止OOS\n' >&2; status=1; break; fi
-  interruptible_sleep 5
+mkdir -p "$SHOCK_OOS_SUPERVISOR_DIR"
+last_phase=""; last_blockers=""
+while true; do
+  if ((LIQUIDITY_OWNED == 1)) && ! process_is_running "$LIQUIDITY_PID"; then
+    printf '[失败] 行情与Raw Tape进程退出，无法自动恢复 · 查看 %s\n' "$UPSTREAM_LOG" >&2
+    exit 1
+  fi
+  state_json="$(shock_oos_probe 2>/dev/null || true)"
+  if [[ -z "$state_json" ]]; then
+    phase="PAUSED"; should_run=0; blockers="HEALTH_PROBE_FAILED"
+  else
+    phase="$(printf '%s' "$state_json" | shock_oos_state_field phase)"
+    should_run="$(printf '%s' "$state_json" | shock_oos_state_bool oos_should_run)"
+    blockers="$(printf '%s' "$state_json" | shock_oos_state_blockers)"
+  fi
+
+  if [[ "$phase" != "$last_phase" || "$blockers" != "$last_blockers" ]]; then
+    printf '[门禁] %-24s | %s\n' "$phase" "${blockers:-FULL_GRADE}"
+    last_phase="$phase"; last_blockers="$blockers"
+  fi
+
+  if [[ "$should_run" == "1" ]]; then
+    if [[ -z "$OOS_PID" ]] || ! process_is_running "$OOS_PID"; then
+      "$OOS_BINARY" "${OOS_ARGS[@]}" --liquidity-url "$SNAPSHOT_URL" &
+      OOS_PID=$!
+      printf '[采集] 联合OOS已恢复 · pid=%s · 仅接收恢复后的完整事件\n' "$OOS_PID"
+    fi
+  elif [[ -n "$OOS_PID" ]] && process_is_running "$OOS_PID"; then
+    printf '[暂停] 联合OOS停止派生样本；五流Raw Tape继续采集\n'
+    stop_process_tree "$OOS_PID" 15
+    OOS_PID=""
+  fi
+  interruptible_sleep 1
 done
-((status == 0)) || exit "$status"
-wait "$OOS_PID"
