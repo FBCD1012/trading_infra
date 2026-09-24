@@ -49,6 +49,7 @@ pub struct SupervisorProgressSnapshot {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FailedRetestProgressSnapshot {
     pub historical_settled_episodes: usize,
+    pub historical_settled_checkpoints: usize,
     pub historical_independent_ten_minute_episodes: usize,
     pub seeded_episodes: usize,
     pub settled_episodes: usize,
@@ -59,6 +60,7 @@ pub struct FailedRetestProgressSnapshot {
     pub pending_settlements: usize,
     pub unavailable_settlements: usize,
     pub qualified_joint: usize,
+    pub qualified_joint_episodes: usize,
     pub trade_baseline_only: usize,
     pub quarantined: usize,
 }
@@ -145,21 +147,23 @@ pub fn progress_line(progress: &ProgressSnapshot) -> String {
         |state| {
             let (history_bar, history_percent) =
                 progress_bar(state.historical_settled_episodes);
-            let (live_bar, live_percent) = progress_bar(state.qualified_joint);
+            let (live_bar, live_percent) = progress_bar(state.qualified_joint_episodes);
             format!(
-                "V6历史重算 [{history_bar}] {}/{} {:.1}% | 独立10m {}\n\
-                 V6实时OOS  [{live_bar}] {}/{} {:.1}% | 成交旁路{} | 隔离{} | 独立10m {} | 待结算{}\n\
+                "V6历史事件 [{history_bar}] {}/{} {:.1}% | checkpoint {} | 独立10m {}\n\
+                 V6实时联合 [{live_bar}] {}/{} {:.1}% | checkpoint {} | 独立10m {} | 成交旁路{} | 隔离{} | 待结算{}\n\
                  事件状态   冲击{} | 活跃{} | 失败重测{} | 突破{} | 不可用{}",
                 state.historical_settled_episodes,
                 SAMPLE_TARGET,
                 history_percent,
+                state.historical_settled_checkpoints,
                 state.historical_independent_ten_minute_episodes,
-                state.qualified_joint,
+                state.qualified_joint_episodes,
                 SAMPLE_TARGET,
                 live_percent,
+                state.qualified_joint,
+                state.independent_ten_minute_episodes,
                 state.trade_baseline_only,
                 state.quarantined,
-                state.independent_ten_minute_episodes,
                 state.pending_settlements,
                 state.seeded_episodes,
                 state.active_episodes,
@@ -1166,6 +1170,7 @@ mod tests {
             }),
             failed_retest: Some(FailedRetestProgressSnapshot {
                 historical_settled_episodes: 876,
+                historical_settled_checkpoints: 1_681,
                 historical_independent_ten_minute_episodes: 61,
                 seeded_episodes: 211,
                 settled_episodes: 142,
@@ -1176,6 +1181,7 @@ mod tests {
                 pending_settlements: 5,
                 unavailable_settlements: 6,
                 qualified_joint: 120,
+                qualified_joint_episodes: 72,
                 trade_baseline_only: 16,
                 quarantined: 6,
             }),
@@ -1183,11 +1189,12 @@ mod tests {
         let line = progress_line(&progress);
         assert_eq!(
             line,
-            "状态 COLLECTING | 样本开放 | 恢复 --\n成交基线  [██████░░░░░░░░░░░░░░░░░░░░░░] 209/1000 20.9% | 待结算1 | 隔离1\nWall联合  [░░░░░░░░░░░░░░░░░░░░░░░░░░░░] 17/1000 1.7% | 待结算2 | 隔离3 | 成交旁路189\nV6历史重算 [█████████████████████████░░░] 876/1000 87.6% | 独立10m 61\nV6实时OOS  [███░░░░░░░░░░░░░░░░░░░░░░░░░] 120/1000 12.0% | 成交旁路16 | 隔离6 | 独立10m 17 | 待结算5\n事件状态   冲击211 | 活跃2 | 失败重测3 | 突破4 | 不可用6\n行情 ⠋ 流动 | 反扫触发4 | COLLECTING"
+            "状态 COLLECTING | 样本开放 | 恢复 --\n成交基线  [██████░░░░░░░░░░░░░░░░░░░░░░] 209/1000 20.9% | 待结算1 | 隔离1\nWall联合  [░░░░░░░░░░░░░░░░░░░░░░░░░░░░] 17/1000 1.7% | 待结算2 | 隔离3 | 成交旁路189\nV6历史事件 [█████████████████████████░░░] 876/1000 87.6% | checkpoint 1681 | 独立10m 61\nV6实时联合 [██░░░░░░░░░░░░░░░░░░░░░░░░░░] 72/1000 7.2% | checkpoint 120 | 独立10m 17 | 成交旁路16 | 隔离6 | 待结算5\n事件状态   冲击211 | 活跃2 | 失败重测3 | 突破4 | 不可用6\n行情 ⠋ 流动 | 反扫触发4 | COLLECTING"
         );
-        assert!(line.contains("V6实时OOS"));
-        assert!(line.contains("120/1000"));
-        assert!(line.contains("V6历史重算"));
+        assert!(line.contains("V6实时联合"));
+        assert!(line.contains("72/1000"));
+        assert!(line.contains("V6历史事件"));
+        assert!(line.contains("checkpoint 120"));
         assert!(line.contains("独立10m 17"));
         assert_eq!(line.lines().count(), 7);
         assert!(!line.contains(['\r', '\x1b']));
@@ -1215,6 +1222,7 @@ mod tests {
             }),
             failed_retest: Some(FailedRetestProgressSnapshot {
                 historical_settled_episodes: 876,
+                historical_settled_checkpoints: 1_681,
                 historical_independent_ten_minute_episodes: 61,
                 seeded_episodes: 211,
                 settled_episodes: 142,
@@ -1225,6 +1233,7 @@ mod tests {
                 pending_settlements: 5,
                 unavailable_settlements: 6,
                 qualified_joint: 120,
+                qualified_joint_episodes: 72,
                 trade_baseline_only: 16,
                 quarantined: 6,
             }),
@@ -1233,8 +1242,8 @@ mod tests {
         let line = progress_line(&progress);
         assert!(line.contains("成交基线  ["));
         assert!(line.contains("Wall联合  ["));
-        assert!(line.contains("V6历史重算 ["));
-        assert!(line.contains("V6实时OOS  ["));
+        assert!(line.contains("V6历史事件 ["));
+        assert!(line.contains("V6实时联合 ["));
         assert!(line.contains("状态 PAUSED | 样本冻结 | 恢复 28.0s"));
         assert!(!line.contains("DEPTH_UNAVAILABLE"));
         assert!(!line.contains("WALL_NOT_READY"));
@@ -1347,6 +1356,7 @@ mod tests {
             supervisor: None,
             failed_retest: Some(FailedRetestProgressSnapshot {
                 historical_settled_episodes: 876,
+                historical_settled_checkpoints: 1_681,
                 historical_independent_ten_minute_episodes: 61,
                 seeded_episodes: 211,
                 settled_episodes: 142,
@@ -1357,6 +1367,7 @@ mod tests {
                 pending_settlements: 5,
                 unavailable_settlements: 6,
                 qualified_joint: 120,
+                qualified_joint_episodes: 72,
                 trade_baseline_only: 16,
                 quarantined: 6,
             }),

@@ -33,7 +33,6 @@ use trading_research::{
         FailedRetestRejectionV1, FailedRetestReportV1, FailedRetestSettlementV1,
         FailedRetestStateV1, FailedRetestThresholdsV1, build_failed_retest_report,
         build_transition_facts_from_events, detect_event_shock,
-        failed_retest_non_overlapping_settled_episode_count,
         failed_retest_unavailable_checkpoint_ids, seed_tracker_from_event_shock, settle_checkpoint,
     },
     fixed_joint_oos::merge_trades,
@@ -46,9 +45,8 @@ use trading_research::{
         terminal_progress_frame,
     },
     shock_oos_quality::{
-        SampleEligibility, ShockOosQualityLedger, ShockOosTrainingSelectionV1,
-        TrainingSelectionIdentityV1, build_failed_retest_training_selection,
-        classify_failed_retest_checkpoint,
+        ShockOosQualityLedger, ShockOosTrainingSelectionV1, TrainingSelectionIdentityV1,
+        build_failed_retest_training_selection, classify_failed_retest_checkpoint,
     },
     shock_oos_supervisor::{SupervisorPhase, SupervisorPolicy, SupervisorState},
     shock_response::{FrozenShockCandidate, TradeEvent},
@@ -102,12 +100,13 @@ struct FailedRetestRuntimeV1 {
     last_seed_evaluated_trade_id: Option<u64>,
     last_seeded_cutoff_ms: Option<i64>,
     historical_settled_episodes: usize,
+    historical_settled_checkpoints: usize,
     historical_independent_ten_minute_episodes: usize,
 }
 
-fn read_historical_progress(path: Option<&Path>) -> Result<(usize, usize)> {
+fn read_historical_progress(path: Option<&Path>) -> Result<(usize, usize, usize)> {
     let Some(path) = path else {
-        return Ok((0, 0));
+        return Ok((0, 0, 0));
     };
     let report: FailedRetestReportV1 = atomic_json::read(path)
         .with_context(|| format!("read V6 historical replay report {}", path.display()))?;
@@ -117,6 +116,7 @@ fn read_historical_progress(path: Option<&Path>) -> Result<(usize, usize)> {
     );
     Ok((
         report.settled_episodes,
+        report.settlements,
         report.non_overlapping_ten_minute_settled_episodes,
     ))
 }
@@ -228,8 +228,11 @@ impl FailedRetestRuntimeV1 {
             .max();
         let attempted_settlements =
             restore_failed_retest_attempted_settlements(&checkpoints, &rejections);
-        let (historical_settled_episodes, historical_independent_ten_minute_episodes) =
-            read_historical_progress(history_report)?;
+        let (
+            historical_settled_episodes,
+            historical_settled_checkpoints,
+            historical_independent_ten_minute_episodes,
+        ) = read_historical_progress(history_report)?;
         Ok(Self {
             output_dir: output_dir.into(),
             thresholds,
@@ -248,6 +251,7 @@ impl FailedRetestRuntimeV1 {
             last_seed_evaluated_trade_id,
             last_seeded_cutoff_ms,
             historical_settled_episodes,
+            historical_settled_checkpoints,
             historical_independent_ten_minute_episodes,
         })
     }
@@ -500,49 +504,32 @@ impl FailedRetestRuntimeV1 {
         Ok(())
     }
 
-    fn progress(&self) -> FailedRetestProgressSnapshot {
-        let unavailable_ids =
-            failed_retest_unavailable_checkpoint_ids(&self.checkpoints, &self.rejections);
-        let qualified_settlements = self
-            .settlements
-            .iter()
-            .filter(|row| {
-                self.quality_ledger
-                    .eligibility_for_record(&row.checkpoint_id)
-                    == Some(SampleEligibility::QualifiedJoint)
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        let trade_only_settlements = self
-            .settlements
-            .iter()
-            .filter(|row| {
-                self.quality_ledger
-                    .eligibility_for_record(&row.checkpoint_id)
-                    == Some(SampleEligibility::TradeBaselineOnly)
-            })
-            .count();
-        let quarantined = self
-            .checkpoints
-            .iter()
-            .filter(|row| {
-                unavailable_ids.contains(&row.checkpoint_id)
-                    || self
-                        .quality_ledger
-                        .eligibility_for_record(&row.checkpoint_id)
-                        == Some(SampleEligibility::Quarantined)
-            })
-            .count();
-        FailedRetestProgressSnapshot {
+    fn training_selection(&self, generated_at_ms: i64) -> Result<ShockOosTrainingSelectionV1> {
+        build_failed_retest_training_selection(
+            TrainingSelectionIdentityV1 {
+                thresholds_sha256: self.thresholds_sha256.clone(),
+                source_candidate_sha256: self.source_candidate_sha256.clone(),
+                build_sha: self.build_sha.clone(),
+            },
+            generated_at_ms,
+            &self.episodes,
+            &self.checkpoints,
+            &self.settlements,
+            &self.rejections,
+            &self.quality_ledger.decisions(),
+        )
+    }
+
+    fn progress(&self) -> Result<FailedRetestProgressSnapshot> {
+        let selection = self.training_selection(0)?;
+        Ok(FailedRetestProgressSnapshot {
             historical_settled_episodes: self.historical_settled_episodes,
+            historical_settled_checkpoints: self.historical_settled_checkpoints,
             historical_independent_ten_minute_episodes: self
                 .historical_independent_ten_minute_episodes,
             seeded_episodes: self.episodes.len(),
             settled_episodes: independent_settled_episode_count(&self.settlements),
-            independent_ten_minute_episodes: failed_retest_non_overlapping_settled_episode_count(
-                &self.episodes,
-                &qualified_settlements,
-            ),
+            independent_ten_minute_episodes: selection.counts.independent_ten_minute_joint_episodes,
             active_episodes: self.registry.len(),
             failed_retests: self
                 .checkpoints
@@ -554,19 +541,13 @@ impl FailedRetestRuntimeV1 {
                 .iter()
                 .filter(|row| row.reason == "BREAKTHROUGH")
                 .count(),
-            pending_settlements: self
-                .checkpoints
-                .iter()
-                .filter(|row| {
-                    !self.settled_ids.contains(&row.checkpoint_id)
-                        && !unavailable_ids.contains(&row.checkpoint_id)
-                })
-                .count(),
-            unavailable_settlements: unavailable_ids.len(),
-            qualified_joint: qualified_settlements.len(),
-            trade_baseline_only: trade_only_settlements,
-            quarantined,
-        }
+            pending_settlements: selection.counts.pending,
+            unavailable_settlements: selection.counts.unavailable,
+            qualified_joint: selection.counts.settled_joint,
+            qualified_joint_episodes: selection.counts.joint_episodes,
+            trade_baseline_only: selection.counts.settled_trade_only,
+            quarantined: selection.counts.unavailable + selection.counts.quarantined,
+        })
     }
 
     fn write_report(&self) -> Result<()> {
@@ -578,19 +559,7 @@ impl FailedRetestRuntimeV1 {
             self.registry.len(),
         );
         atomic_json::write_pretty(&self.output_dir.join("report.json"), &report)?;
-        let selection = build_failed_retest_training_selection(
-            TrainingSelectionIdentityV1 {
-                thresholds_sha256: self.thresholds_sha256.clone(),
-                source_candidate_sha256: self.source_candidate_sha256.clone(),
-                build_sha: self.build_sha.clone(),
-            },
-            chrono::Utc::now().timestamp_millis(),
-            &self.episodes,
-            &self.checkpoints,
-            &self.settlements,
-            &self.rejections,
-            &self.quality_ledger.decisions(),
-        )?;
+        let selection = self.training_selection(chrono::Utc::now().timestamp_millis())?;
         persist_training_selection(&self.output_dir, &selection)
     }
 }
@@ -707,7 +676,7 @@ fn build_progress_snapshot(
     market_stalled_ms: Option<i64>,
     supervisor: Option<SupervisorProgressSnapshot>,
     failed_retest_runtime: Option<&FailedRetestRuntimeV1>,
-) -> ProgressSnapshot {
+) -> Result<ProgressSnapshot> {
     let rejection_summary = summarize_rejections(rejection_rows);
     let observed_ids = observations
         .iter()
@@ -728,7 +697,7 @@ fn build_progress_snapshot(
         .len()
         .saturating_sub(wall_settlements)
         .saturating_sub(wall_quarantined);
-    ProgressSnapshot {
+    Ok(ProgressSnapshot {
         status: status.into(),
         observations: observations.len(),
         settlements: settled_ids.len(),
@@ -744,8 +713,10 @@ fn build_progress_snapshot(
         market_spinner_index,
         market_stalled_ms,
         supervisor,
-        failed_retest: failed_retest_runtime.map(FailedRetestRuntimeV1::progress),
-    }
+        failed_retest: failed_retest_runtime
+            .map(FailedRetestRuntimeV1::progress)
+            .transpose()?,
+    })
 }
 
 fn emit_progress_snapshot(
@@ -1108,7 +1079,7 @@ fn main() -> Result<()> {
                 market_stalled_ms,
                 supervisor_progress,
                 failed_retest_runtime.as_ref(),
-            );
+            )?;
             emit_progress_snapshot(
                 progress,
                 interactive,
@@ -1383,7 +1354,7 @@ fn main() -> Result<()> {
             market_stalled_ms,
             supervisor_progress,
             failed_retest_runtime.as_ref(),
-        );
+        )?;
         let status_changed = last_progress
             .as_ref()
             .is_none_or(|previous| previous.status != progress.status);
