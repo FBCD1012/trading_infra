@@ -377,6 +377,150 @@ async fn verified_closed_segment_is_gzipped_and_reader_crosses_rotation() {
 }
 
 #[tokio::test]
+async fn legacy_duplicate_epochs_are_ordered_and_the_next_epoch_advances() {
+    let root = temp_root("restart-rotation-order");
+    let mut rotating = settings(root.clone());
+    rotating.segment_max_bytes = 1;
+
+    {
+        let (set, guard) = MarketTapeSet::open(rotating.clone(), identity()).unwrap();
+        let ingress = set.ingress(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+        let mut reader = set.reader(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+        let generation = ingress.start_generation().await.unwrap();
+
+        for frame in 0..6_u8 {
+            let expected = u64::from(frame) + 1;
+            let appended = ingress
+                .append(
+                    generation,
+                    Utc::now(),
+                    MarketFrameSourceV1::WebSocket,
+                    RawMarketPayload::Binary(vec![frame]),
+                )
+                .await
+                .unwrap();
+            assert_eq!(appended.ingress_sequence, expected);
+            let committed = reader.next_committed().await.unwrap().unwrap();
+            assert_eq!(committed.identity.as_ref(), Some(&appended));
+            reader.ack_consumed(&appended).unwrap();
+            reader.flush_checkpoint().unwrap();
+        }
+
+        ingress
+            .end_generation(generation, "run complete")
+            .await
+            .unwrap();
+        guard.shutdown().await.unwrap();
+    }
+
+    let closed = root.join("book_ticker/BTCUSDT/closed");
+    let mut gzip_paths = fs::read_dir(&closed)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(".market-tape-v1.gz"))
+        })
+        .collect::<Vec<_>>();
+    gzip_paths.sort();
+    assert!(gzip_paths.len() >= 7);
+    for (path, legacy_epoch) in gzip_paths.into_iter().rev().take(2).zip([2_u64, 1]) {
+        let name = path.file_name().unwrap().to_string_lossy();
+        let rest = name
+            .strip_prefix("segment-")
+            .unwrap()
+            .split_once('-')
+            .unwrap()
+            .1;
+        let renamed_gzip = path.with_file_name(format!("segment-{legacy_epoch:06}-{rest}"));
+        let old_manifest = path.with_file_name(format!(
+            "{}.manifest.json",
+            name.strip_suffix(".market-tape-v1.gz").unwrap()
+        ));
+        let renamed_manifest = path.with_file_name(format!(
+            "segment-{legacy_epoch:06}-{}.manifest.json",
+            rest.strip_suffix(".market-tape-v1.gz").unwrap()
+        ));
+        fs::rename(&path, renamed_gzip).unwrap();
+        fs::rename(old_manifest, renamed_manifest).unwrap();
+    }
+
+    let archived_epochs = || {
+        fs::read_dir(&closed)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name.ends_with(".market-tape-v1.gz")
+                    .then(|| {
+                        name.strip_prefix("segment-")?
+                            .split_once('-')?
+                            .0
+                            .parse::<u64>()
+                            .ok()
+                    })
+                    .flatten()
+            })
+            .collect::<Vec<_>>()
+    };
+    let epochs_before_restart = archived_epochs();
+    let segment_one_count = epochs_before_restart
+        .iter()
+        .filter(|epoch| **epoch == 1)
+        .count();
+    assert!(
+        segment_one_count >= 2,
+        "the legacy regression fixture must contain duplicate epoch-one segments"
+    );
+    let max_epoch_before_restart = *epochs_before_restart.iter().max().unwrap();
+
+    let (set, guard) = MarketTapeSet::open(rotating, identity()).unwrap();
+    let ingress = set.ingress(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+    let mut reader = set.reader(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+    let generation = ingress.start_generation().await.unwrap();
+    let next = ingress
+        .append(
+            generation,
+            Utc::now(),
+            MarketFrameSourceV1::WebSocket,
+            RawMarketPayload::Text(b"after-restart".to_vec()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(next.ingress_sequence, 7);
+    let committed = reader.next_committed().await.unwrap().unwrap();
+    assert_eq!(committed.identity.as_ref(), Some(&next));
+    reader.ack_consumed(&next).unwrap();
+    reader.flush_checkpoint().unwrap();
+    guard.shutdown().await.unwrap();
+
+    let max_epoch_after_restart = fs::read_dir(&closed)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.ends_with(".market-tape-v1.gz")
+                .then(|| {
+                    name.strip_prefix("segment-")?
+                        .split_once('-')?
+                        .0
+                        .parse::<u64>()
+                        .ok()
+                })
+                .flatten()
+        })
+        .max()
+        .unwrap();
+    assert!(
+        max_epoch_after_restart > max_epoch_before_restart,
+        "the restarted writer must continue after the greatest archived epoch"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn rest_recovery_is_committed_then_consumed_through_the_same_ordered_tape() {
     let root = temp_root("rest-recovery");
     let (set, guard) = MarketTapeSet::open(settings(root.clone()), identity()).unwrap();

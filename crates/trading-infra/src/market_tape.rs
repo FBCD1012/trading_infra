@@ -1264,7 +1264,7 @@ impl StreamState {
             recoveries: AtomicU64::new(0),
             duplicate_frames: AtomicU64::new(0),
             parse_rejections: AtomicU64::new(0),
-            active_epoch: AtomicU64::new(1),
+            active_epoch: AtomicU64::new(closed_scan.max_segment_epoch.saturating_add(1).max(1)),
             compression_backlog: AtomicU64::new(0),
             archive_jobs: Mutex::new(Vec::new()),
             fatal_error: Mutex::new(None),
@@ -2492,6 +2492,47 @@ struct ScanResult {
     last_sequence: u64,
     last_generation: u64,
     last_received_at_ms: u64,
+    max_segment_epoch: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ClosedSegmentName {
+    epoch: u64,
+    closed_at_key: String,
+    durable_sequence: u64,
+}
+
+fn parse_closed_segment_name(path: &Path) -> anyhow::Result<ClosedSegmentName> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .with_context(|| format!("invalid market tape segment path {}", path.display()))?;
+    let stem = name
+        .strip_suffix(".market-tape-v1.gz")
+        .or_else(|| name.strip_suffix(".market-tape-v1"))
+        .with_context(|| format!("invalid market tape segment name {name}"))?;
+    let body = stem
+        .strip_prefix("segment-")
+        .with_context(|| format!("invalid market tape segment name {name}"))?;
+    let (epoch, timestamp_and_sequence) = body
+        .split_once('-')
+        .with_context(|| format!("invalid market tape segment name {name}"))?;
+    let (closed_at_key, durable_sequence) = timestamp_and_sequence
+        .rsplit_once('-')
+        .with_context(|| format!("invalid market tape segment name {name}"))?;
+    ensure!(
+        !closed_at_key.is_empty(),
+        "invalid market tape segment name {name}"
+    );
+    Ok(ClosedSegmentName {
+        epoch: epoch
+            .parse()
+            .with_context(|| format!("invalid market tape segment epoch in {name}"))?,
+        closed_at_key: closed_at_key.to_string(),
+        durable_sequence: durable_sequence
+            .parse()
+            .with_context(|| format!("invalid market tape segment sequence in {name}"))?,
+    })
 }
 
 fn closed_segment_paths(stream_directory: &Path) -> anyhow::Result<Vec<PathBuf>> {
@@ -2510,8 +2551,6 @@ fn closed_segment_paths(stream_directory: &Path) -> anyhow::Result<Vec<PathBuf>>
             name.ends_with(".market-tape-v1") || name.ends_with(".market-tape-v1.gz")
         })
         .collect::<Vec<_>>();
-    paths.sort();
-
     // A crash can leave the verified gzip and its source raw file together.
     // Prefer the published gzip, but never hide a raw-only pending segment.
     let gzip_names = paths
@@ -2528,7 +2567,21 @@ fn closed_segment_paths(stream_directory: &Path) -> anyhow::Result<Vec<PathBuf>>
             .unwrap_or_default();
         name.ends_with(".gz") || !gzip_names.contains(name)
     });
-    Ok(paths)
+    let mut keyed = paths
+        .into_iter()
+        .map(|path| parse_closed_segment_name(&path).map(|name| (name, path)))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    // Epochs from older builds restarted at one. The durable sequence encoded
+    // at close is therefore the primary chronology; the timestamp orders
+    // control-only segments that legitimately share the same sequence.
+    keyed.sort_by(|(left, left_path), (right, right_path)| {
+        left.durable_sequence
+            .cmp(&right.durable_sequence)
+            .then_with(|| left.closed_at_key.cmp(&right.closed_at_key))
+            .then_with(|| left.epoch.cmp(&right.epoch))
+            .then_with(|| left_path.cmp(right_path))
+    });
+    Ok(keyed.into_iter().map(|(_, path)| path).collect())
 }
 
 fn load_closed_segment(path: &Path) -> anyhow::Result<Vec<u8>> {
@@ -2580,7 +2633,10 @@ fn scan_closed_segments(
     let mut last_generation = 0_u64;
     let mut last_received_at_ms = 0_u64;
     let mut valid_bytes = 0_u64;
+    let mut max_segment_epoch = 0_u64;
     for path in closed_segment_paths(stream_directory)? {
+        let segment_name = parse_closed_segment_name(&path)?;
+        max_segment_epoch = max_segment_epoch.max(segment_name.epoch);
         let bytes = load_closed_segment(&path)?;
         let mut cursor = Cursor::new(bytes);
         let limit = cursor.get_ref().len() as u64;
@@ -2609,6 +2665,13 @@ fn scan_closed_segments(
             }
             cursor.set_position(next);
         }
+        ensure!(
+            segment_name.durable_sequence == last_sequence,
+            "closed market tape filename sequence {} does not match durable content {} in {}",
+            segment_name.durable_sequence,
+            last_sequence,
+            path.display()
+        );
         valid_bytes = valid_bytes.saturating_add(limit);
     }
     Ok(ScanResult {
@@ -2617,6 +2680,7 @@ fn scan_closed_segments(
         last_sequence,
         last_generation,
         last_received_at_ms,
+        max_segment_epoch,
     })
 }
 
@@ -2645,6 +2709,7 @@ fn scan_and_recover(
                 last_sequence,
                 last_generation,
                 last_received_at_ms,
+                max_segment_epoch: 0,
             });
         }
         let (record, next) = match read_complete_frame_at(file, offset, file_len, max_frame_bytes) {
@@ -2658,6 +2723,7 @@ fn scan_and_recover(
                     last_sequence,
                     last_generation,
                     last_received_at_ms,
+                    max_segment_epoch: 0,
                 });
             }
             Err(error) => return Err(error),
@@ -2695,6 +2761,7 @@ fn scan_and_recover(
         last_sequence,
         last_generation,
         last_received_at_ms,
+        max_segment_epoch: 0,
     })
 }
 

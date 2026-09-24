@@ -4,7 +4,7 @@
 
 **Goal:** 修复 Market Tape 多次重启后关闭分区文件名顺序与真实 ingress sequence 顺序不一致导致的启动失败。
 
-**Architecture:** 启动恢复先读取并校验关闭分区，按首个 ingress sequence 排序，再进行全局严格递增校验；活动 epoch 从已归档最大 epoch 续号。现有 Raw Tape 文件保持不可变。
+**Architecture:** 启动恢复按关闭分区文件名中持久化的 durable sequence 排序，读取后校验文件名 sequence 与实际内容一致，再执行全局严格递增校验；活动 epoch 从已归档最大 epoch 续号。现有 Raw Tape 文件保持不可变。
 
 **Tech Stack:** Rust、Tokio、gzip、SHA-256、Cargo integration tests。
 
@@ -23,9 +23,9 @@
 **Files:**
 - Modify: `crates/trading-infra/src/market_tape.rs`
 
-1. 为关闭分区扫描结果增加首 sequence 和最大 epoch。
+1. 为关闭分区扫描结果增加最大 epoch，并解析文件名中的 durable sequence。
 2. 每个分区独立完成 checksum、协议、feed、symbol 和内部顺序校验。
-3. 按首 sequence 排序分区，再做跨分区严格递增校验。
+3. 按 durable sequence 和关闭时间排序分区，再做文件名一致性与跨分区严格递增校验。
 4. 从已关闭分区最大 epoch 加一初始化活动 epoch。
 5. 运行新增测试，确认通过。
 

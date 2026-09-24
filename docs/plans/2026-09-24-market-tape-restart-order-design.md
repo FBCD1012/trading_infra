@@ -6,7 +6,7 @@ Market Tape 进程每次启动都把活动分区 epoch 初始化为 1，但关�
 
 ## 设计
 
-关闭分区的唯一事实顺序由分区内第一条数据记录的 `ingress_sequence` 决定，而不是文件名。启动时先校验每个关闭分区并提取首尾 sequence、最大 connection generation 和接收时间，再按首 sequence 排序；相邻分区必须严格连续递增，重叠或倒退仍然失败关闭。
+关闭分区文件名末尾保存了分区关闭时已提交的 `durable_sequence`。启动时以这个持久化 sequence 为主排序键、关闭时间为同 sequence 分区的次排序键；随后读取并校验每个分区，要求文件名 sequence 与扫描后的实际 durable sequence 一致。相邻数据记录仍必须严格递增，重叠、倒退或文件名与内容不符都会失败关闭。
 
 活动分区 epoch 从所有已关闭分区文件名中的最大 epoch 加一恢复，后续重启不再重复使用已存在的 epoch。现有重复 epoch 文件无需重命名或删除，兼容扫描器会按真实 sequence 正确恢复。
 
