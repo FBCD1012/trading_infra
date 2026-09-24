@@ -1,7 +1,7 @@
 //! Append-only eligibility decisions for Shock/FailedRetest research records.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, OpenOptions},
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
@@ -10,9 +10,13 @@ use std::{
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::failed_retest_oos::{FailedRetestCheckpointV1, FailedRetestEvidenceTierV1};
+use crate::failed_retest_oos::{
+    FailedRetestCheckpointV1, FailedRetestEpisodeV1, FailedRetestEvidenceTierV1,
+    FailedRetestRejectionV1, FailedRetestSettlementV1,
+};
 
 pub const QUALITY_DECISION_PROTOCOL: &str = "shock_oos_quality_decision.v1";
+pub const TRAINING_SELECTION_PROTOCOL: &str = "shock_oos_training_selection.v1";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -36,6 +40,254 @@ pub struct ShockOosQualityDecisionV1 {
     pub source_protocol: String,
     pub build_sha: String,
     pub actionable: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct TrainingSelectionIdentityV1 {
+    pub thresholds_sha256: String,
+    pub source_candidate_sha256: String,
+    pub build_sha: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TrainingDisposition {
+    SettledJoint,
+    SettledTradeOnly,
+    Unavailable,
+    Pending,
+    Quarantined,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct TrainingSelectionRecordV1 {
+    pub checkpoint_id: String,
+    pub episode_id: String,
+    pub disposition: TrainingDisposition,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct TrainingSelectionCountsV1 {
+    pub total_checkpoints: usize,
+    pub settled_joint: usize,
+    pub settled_trade_only: usize,
+    pub unavailable: usize,
+    pub pending: usize,
+    pub quarantined: usize,
+    pub joint_episodes: usize,
+    pub independent_ten_minute_joint_episodes: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ShockOosTrainingSelectionV1 {
+    pub schema_version: String,
+    pub generated_at_ms: i64,
+    pub identity: TrainingSelectionIdentityV1,
+    pub counts: TrainingSelectionCountsV1,
+    pub records: Vec<TrainingSelectionRecordV1>,
+    pub joint_checkpoint_ids: Vec<String>,
+    pub joint_episode_ids: Vec<String>,
+    pub actionable: bool,
+}
+
+pub fn build_failed_retest_training_selection(
+    identity: TrainingSelectionIdentityV1,
+    generated_at_ms: i64,
+    episodes: &[FailedRetestEpisodeV1],
+    checkpoints: &[FailedRetestCheckpointV1],
+    settlements: &[FailedRetestSettlementV1],
+    rejections: &[FailedRetestRejectionV1],
+    decisions: &[ShockOosQualityDecisionV1],
+) -> anyhow::Result<ShockOosTrainingSelectionV1> {
+    let mut checkpoint_index = BTreeMap::new();
+    for checkpoint in checkpoints {
+        ensure!(
+            checkpoint_index
+                .insert(checkpoint.checkpoint_id.as_str(), checkpoint)
+                .is_none(),
+            "DUPLICATE_TRAINING_CHECKPOINT_ID"
+        );
+    }
+    let mut decision_index = BTreeMap::new();
+    for decision in decisions {
+        ensure!(
+            decision.schema_version == QUALITY_DECISION_PROTOCOL,
+            "QUALITY_DECISION_PROTOCOL_MISMATCH"
+        );
+        ensure!(
+            decision_index
+                .insert(decision.record_id.as_str(), decision)
+                .is_none(),
+            "DUPLICATE_TRAINING_QUALITY_RECORD_ID"
+        );
+    }
+    let mut settlement_index = BTreeMap::new();
+    for settlement in settlements {
+        ensure!(
+            checkpoint_index.contains_key(settlement.checkpoint_id.as_str()),
+            "TRAINING_SETTLEMENT_UNKNOWN_CHECKPOINT"
+        );
+        ensure!(
+            settlement_index
+                .insert(settlement.checkpoint_id.as_str(), settlement)
+                .is_none(),
+            "DUPLICATE_TRAINING_SETTLEMENT_ID"
+        );
+    }
+
+    let mut counts = TrainingSelectionCountsV1 {
+        total_checkpoints: checkpoints.len(),
+        ..TrainingSelectionCountsV1::default()
+    };
+    let mut records = Vec::with_capacity(checkpoints.len());
+    let mut joint_checkpoint_ids = Vec::new();
+    let mut joint_episode_ids = BTreeSet::new();
+
+    for checkpoint in checkpoints {
+        let decision = decision_index
+            .get(checkpoint.checkpoint_id.as_str())
+            .copied();
+        let settlement = settlement_index
+            .get(checkpoint.checkpoint_id.as_str())
+            .copied();
+        let unavailable_reason = unavailable_reason(checkpoint, rejections);
+        let decision_conflict = decision.is_some_and(|decision| {
+            decision.decision_id != format!("checkpoint:{}", checkpoint.checkpoint_id)
+                || decision.record_kind != "FAILED_RETEST_CHECKPOINT"
+                || decision.observed_at_ms != checkpoint.observed_at_ms
+                || decision.source_protocol != checkpoint.schema_version
+        });
+        let settlement_conflict = settlement.is_some_and(|settlement| {
+            settlement.episode_id != checkpoint.episode_id
+                || settlement.checkpoint_state != checkpoint.state
+                || settlement.observed_at_ms != checkpoint.observed_at_ms
+        });
+        let (disposition, reason) = if decision.is_none() {
+            (
+                TrainingDisposition::Quarantined,
+                Some("QUALITY_DECISION_MISSING".to_string()),
+            )
+        } else if decision_conflict {
+            (
+                TrainingDisposition::Quarantined,
+                Some("QUALITY_DECISION_CONFLICT".to_string()),
+            )
+        } else if settlement_conflict || (settlement.is_some() && unavailable_reason.is_some()) {
+            (
+                TrainingDisposition::Quarantined,
+                Some("SETTLEMENT_DISPOSITION_CONFLICT".to_string()),
+            )
+        } else if decision
+            .is_some_and(|decision| decision.eligibility == SampleEligibility::Quarantined)
+        {
+            (
+                TrainingDisposition::Quarantined,
+                Some("QUALITY_DECISION_QUARANTINED".to_string()),
+            )
+        } else if settlement.is_some() {
+            match decision.map(|decision| decision.eligibility) {
+                Some(SampleEligibility::QualifiedJoint) => {
+                    joint_checkpoint_ids.push(checkpoint.checkpoint_id.clone());
+                    joint_episode_ids.insert(checkpoint.episode_id.clone());
+                    (TrainingDisposition::SettledJoint, None)
+                }
+                Some(SampleEligibility::TradeBaselineOnly) => {
+                    (TrainingDisposition::SettledTradeOnly, None)
+                }
+                Some(SampleEligibility::Quarantined) | None => unreachable!(),
+            }
+        } else if let Some(reason) = unavailable_reason {
+            (TrainingDisposition::Unavailable, Some(reason.to_string()))
+        } else {
+            (TrainingDisposition::Pending, None)
+        };
+        match disposition {
+            TrainingDisposition::SettledJoint => counts.settled_joint += 1,
+            TrainingDisposition::SettledTradeOnly => counts.settled_trade_only += 1,
+            TrainingDisposition::Unavailable => counts.unavailable += 1,
+            TrainingDisposition::Pending => counts.pending += 1,
+            TrainingDisposition::Quarantined => counts.quarantined += 1,
+        }
+        records.push(TrainingSelectionRecordV1 {
+            checkpoint_id: checkpoint.checkpoint_id.clone(),
+            episode_id: checkpoint.episode_id.clone(),
+            disposition,
+            reason,
+        });
+    }
+
+    counts.joint_episodes = joint_episode_ids.len();
+    counts.independent_ten_minute_joint_episodes =
+        independent_joint_episode_count(episodes, &joint_episode_ids);
+    ensure!(
+        counts.settled_joint
+            + counts.settled_trade_only
+            + counts.unavailable
+            + counts.pending
+            + counts.quarantined
+            == counts.total_checkpoints,
+        "TRAINING_SELECTION_COUNTS_DO_NOT_RECONCILE"
+    );
+    joint_checkpoint_ids.sort();
+    let joint_episode_ids = joint_episode_ids.into_iter().collect();
+    Ok(ShockOosTrainingSelectionV1 {
+        schema_version: TRAINING_SELECTION_PROTOCOL.into(),
+        generated_at_ms,
+        identity,
+        counts,
+        records,
+        joint_checkpoint_ids,
+        joint_episode_ids,
+        actionable: false,
+    })
+}
+
+fn unavailable_reason<'a>(
+    checkpoint: &FailedRetestCheckpointV1,
+    rejections: &'a [FailedRetestRejectionV1],
+) -> Option<&'a str> {
+    rejections.iter().find_map(|rejection| {
+        let checkpoint_specific_supervisor_interruption = rejection.reason
+            == "SUPERVISOR_QUALITY_INTERRUPTED"
+            && rejection.rejection_id
+                == format!(
+                    "{}:SUPERVISOR_QUALITY_INTERRUPTED",
+                    checkpoint.checkpoint_id
+                );
+        let settlement_unavailable = matches!(
+            rejection.reason.as_str(),
+            "SETTLEMENT_DEADLINE_MISSED" | "SETTLEMENT_SOURCE_RANGE_ENDED"
+        ) && rejection.episode_id.as_deref()
+            == Some(checkpoint.episode_id.as_str())
+            && rejection.last_state == Some(checkpoint.state)
+            && rejection
+                .rejection_id
+                .starts_with(&format!("{}:", checkpoint.checkpoint_id));
+        (checkpoint_specific_supervisor_interruption || settlement_unavailable)
+            .then_some(rejection.reason.as_str())
+    })
+}
+
+fn independent_joint_episode_count(
+    episodes: &[FailedRetestEpisodeV1],
+    joint_episode_ids: &BTreeSet<String>,
+) -> usize {
+    let mut cutoffs = episodes
+        .iter()
+        .filter(|episode| joint_episode_ids.contains(&episode.identity.episode_id))
+        .map(|episode| episode.identity.source_cutoff_ms)
+        .collect::<Vec<_>>();
+    cutoffs.sort_unstable();
+    let mut last_admitted = None;
+    let mut count = 0;
+    for cutoff in cutoffs {
+        if last_admitted.is_none_or(|last| cutoff.saturating_sub(last) >= 600_000) {
+            last_admitted = Some(cutoff);
+            count += 1;
+        }
+    }
+    count
 }
 
 pub fn classify_failed_retest_checkpoint(
@@ -174,7 +426,8 @@ pub struct QualityCounts {
 mod tests {
     use super::*;
     use crate::failed_retest_oos::{
-        AttackWaveFactsV1, FailedRetestStateV1, FailedRetestTransitionFactsV1, RecoveryDirection,
+        AttackWaveFactsV1, FailedRetestRejectionV1, FailedRetestSettlementV1, FailedRetestStateV1,
+        FailedRetestTransitionFactsV1, RecoveryDirection, SettlementDirectionV1,
     };
 
     fn transition() -> FailedRetestTransitionFactsV1 {
@@ -227,6 +480,57 @@ mod tests {
             transition_facts: transition(),
             dynamic_wall: None,
             quality_reasons: reasons,
+            actionable: false,
+        }
+    }
+
+    fn named_checkpoint(
+        checkpoint_id: &str,
+        episode_id: &str,
+        tier: FailedRetestEvidenceTierV1,
+        reasons: Vec<String>,
+    ) -> FailedRetestCheckpointV1 {
+        let mut checkpoint = checkpoint(tier, reasons);
+        checkpoint.checkpoint_id = checkpoint_id.into();
+        checkpoint.episode_id = episode_id.into();
+        checkpoint
+    }
+
+    fn settlement(checkpoint: &FailedRetestCheckpointV1) -> FailedRetestSettlementV1 {
+        FailedRetestSettlementV1 {
+            schema_version: "failed_retest_settlement.v1".into(),
+            checkpoint_id: checkpoint.checkpoint_id.clone(),
+            episode_id: checkpoint.episode_id.clone(),
+            checkpoint_state: checkpoint.state,
+            observed_at_ms: checkpoint.observed_at_ms,
+            target_ms: checkpoint.observed_at_ms + 600_000,
+            recorded_at_ms: checkpoint.observed_at_ms + 600_001,
+            recovery_direction: checkpoint.recovery_direction,
+            terminal_direction: SettlementDirectionV1::Up,
+            terminal_trade_id: 8,
+            terminal_price: 101.0,
+            terminal_return_bps: 100.0,
+            aligned_terminal_return_bps: 100.0,
+            recovery_correct: true,
+            mfe_bps: 100.0,
+            mfe_at_ms: checkpoint.observed_at_ms + 1,
+            mae_bps: 0.0,
+            mae_at_ms: checkpoint.observed_at_ms,
+            actionable: false,
+        }
+    }
+
+    fn rejection(checkpoint: &FailedRetestCheckpointV1, reason: &str) -> FailedRetestRejectionV1 {
+        FailedRetestRejectionV1 {
+            rejection_id: if reason == "SUPERVISOR_QUALITY_INTERRUPTED" {
+                format!("{}:{reason}", checkpoint.checkpoint_id)
+            } else {
+                format!("{}:{}:{reason}", checkpoint.checkpoint_id, 610_000)
+            },
+            episode_id: Some(checkpoint.episode_id.clone()),
+            recorded_at_ms: 610_000,
+            last_state: Some(checkpoint.state),
+            reason: reason.into(),
             actionable: false,
         }
     }
@@ -287,5 +591,91 @@ mod tests {
         assert_eq!(ledger.counts().qualified_joint, 1);
         assert_eq!(fs::read(source).unwrap(), before);
         fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn training_selection_classifies_every_checkpoint_once() {
+        let joint = named_checkpoint(
+            "joint:FAILED_RETEST",
+            "joint",
+            FailedRetestEvidenceTierV1::DynamicWall,
+            vec![],
+        );
+        let trade_only = named_checkpoint(
+            "trade:FAILED_RETEST",
+            "trade",
+            FailedRetestEvidenceTierV1::TradeOnly,
+            vec![],
+        );
+        let deadline = named_checkpoint(
+            "deadline:FAILED_RETEST",
+            "deadline",
+            FailedRetestEvidenceTierV1::DynamicWall,
+            vec![],
+        );
+        let interrupted = named_checkpoint(
+            "interrupted:FAILED_RETEST",
+            "interrupted",
+            FailedRetestEvidenceTierV1::DynamicWall,
+            vec![],
+        );
+        let pending = named_checkpoint(
+            "pending:FAILED_RETEST",
+            "pending",
+            FailedRetestEvidenceTierV1::DynamicWall,
+            vec![],
+        );
+        let quarantined = named_checkpoint(
+            "quarantined:FAILED_RETEST",
+            "quarantined",
+            FailedRetestEvidenceTierV1::DynamicWall,
+            vec!["DEPTH_SEQUENCE_GAP".into()],
+        );
+        let checkpoints = vec![
+            joint.clone(),
+            trade_only.clone(),
+            deadline.clone(),
+            interrupted.clone(),
+            pending.clone(),
+            quarantined.clone(),
+        ];
+        let decisions = checkpoints
+            .iter()
+            .map(|checkpoint| classify_failed_retest_checkpoint(checkpoint, "build", 11_000))
+            .collect::<Vec<_>>();
+        let selection = build_failed_retest_training_selection(
+            TrainingSelectionIdentityV1 {
+                thresholds_sha256: "thresholds".into(),
+                source_candidate_sha256: "candidate".into(),
+                build_sha: "build".into(),
+            },
+            20_000,
+            &[],
+            &checkpoints,
+            &[settlement(&joint), settlement(&trade_only)],
+            &[
+                rejection(&deadline, "SETTLEMENT_DEADLINE_MISSED"),
+                rejection(&interrupted, "SUPERVISOR_QUALITY_INTERRUPTED"),
+            ],
+            &decisions,
+        )
+        .unwrap();
+
+        assert_eq!(selection.counts.total_checkpoints, 6);
+        assert_eq!(selection.counts.settled_joint, 1);
+        assert_eq!(selection.counts.settled_trade_only, 1);
+        assert_eq!(selection.counts.unavailable, 2);
+        assert_eq!(selection.counts.pending, 1);
+        assert_eq!(selection.counts.quarantined, 1);
+        assert_eq!(selection.joint_checkpoint_ids, vec![joint.checkpoint_id]);
+        assert_eq!(
+            selection
+                .records
+                .iter()
+                .find(|record| record.checkpoint_id == interrupted.checkpoint_id)
+                .unwrap()
+                .disposition,
+            TrainingDisposition::Unavailable
+        );
     }
 }
