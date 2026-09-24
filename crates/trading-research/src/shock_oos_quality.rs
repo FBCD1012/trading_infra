@@ -408,6 +408,10 @@ impl ShockOosQualityLedger {
         counts
     }
 
+    pub fn decisions(&self) -> Vec<ShockOosQualityDecisionV1> {
+        self.decisions.values().cloned().collect()
+    }
+
     pub fn eligibility_for_record(&self, record_id: &str) -> Option<SampleEligibility> {
         self.decisions
             .get(&format!("checkpoint:{record_id}"))
@@ -589,6 +593,7 @@ mod tests {
         assert!(ledger.append_if_absent(&decision).unwrap());
         assert!(!ledger.append_if_absent(&decision).unwrap());
         assert_eq!(ledger.counts().qualified_joint, 1);
+        assert_eq!(ledger.decisions(), vec![decision]);
         assert_eq!(fs::read(source).unwrap(), before);
         fs::remove_dir_all(root).ok();
     }

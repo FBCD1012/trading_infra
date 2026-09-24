@@ -46,7 +46,9 @@ use trading_research::{
         terminal_progress_frame,
     },
     shock_oos_quality::{
-        SampleEligibility, ShockOosQualityLedger, classify_failed_retest_checkpoint,
+        SampleEligibility, ShockOosQualityLedger, ShockOosTrainingSelectionV1,
+        TrainingSelectionIdentityV1, build_failed_retest_training_selection,
+        classify_failed_retest_checkpoint,
     },
     shock_oos_supervisor::{SupervisorPhase, SupervisorPolicy, SupervisorState},
     shock_response::{FrozenShockCandidate, TradeEvent},
@@ -86,6 +88,7 @@ struct FailedRetestRuntimeV1 {
     output_dir: PathBuf,
     thresholds: FailedRetestThresholdsV1,
     thresholds_sha256: String,
+    source_candidate_sha256: String,
     build_sha: String,
     ledger: FailedRetestLedgerV1,
     quality_ledger: ShockOosQualityLedger,
@@ -231,6 +234,7 @@ impl FailedRetestRuntimeV1 {
             output_dir: output_dir.into(),
             thresholds,
             thresholds_sha256,
+            source_candidate_sha256: source_candidate_sha256.into(),
             build_sha,
             ledger,
             quality_ledger,
@@ -573,8 +577,29 @@ impl FailedRetestRuntimeV1 {
             &self.rejections,
             self.registry.len(),
         );
-        atomic_json::write_pretty(&self.output_dir.join("report.json"), &report)
+        atomic_json::write_pretty(&self.output_dir.join("report.json"), &report)?;
+        let selection = build_failed_retest_training_selection(
+            TrainingSelectionIdentityV1 {
+                thresholds_sha256: self.thresholds_sha256.clone(),
+                source_candidate_sha256: self.source_candidate_sha256.clone(),
+                build_sha: self.build_sha.clone(),
+            },
+            chrono::Utc::now().timestamp_millis(),
+            &self.episodes,
+            &self.checkpoints,
+            &self.settlements,
+            &self.rejections,
+            &self.quality_ledger.decisions(),
+        )?;
+        persist_training_selection(&self.output_dir, &selection)
     }
+}
+
+fn persist_training_selection(
+    output_dir: &Path,
+    selection: &ShockOosTrainingSelectionV1,
+) -> Result<()> {
+    atomic_json::write_pretty(&output_dir.join("training_selection_v1.json"), selection)
 }
 
 fn read_jsonl<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>> {
@@ -959,6 +984,9 @@ fn main() -> Result<()> {
         (None, None) => None,
         _ => unreachable!("clap requires paired failed-retest arguments"),
     };
+    if let Some(runtime) = failed_retest_runtime.as_ref() {
+        runtime.write_report()?;
+    }
     let observation_path = args.output_dir.join("observations.jsonl");
     let settlement_path = args.output_dir.join("settlements.jsonl");
     let rejection_path = args.output_dir.join("rejections.jsonl");
@@ -1509,6 +1537,33 @@ mod tests {
         ];
 
         assert_eq!(independent_settled_episode_count(&rows), 2);
+    }
+
+    #[test]
+    fn training_selection_manifest_is_persisted_atomically() {
+        let root = supervisor_path("training-selection");
+        fs::create_dir_all(&root).unwrap();
+        let manifest = trading_research::shock_oos_quality::ShockOosTrainingSelectionV1 {
+            schema_version: trading_research::shock_oos_quality::TRAINING_SELECTION_PROTOCOL.into(),
+            generated_at_ms: 1_000,
+            identity: trading_research::shock_oos_quality::TrainingSelectionIdentityV1 {
+                thresholds_sha256: "thresholds".into(),
+                source_candidate_sha256: "candidate".into(),
+                build_sha: "build".into(),
+            },
+            counts: Default::default(),
+            records: vec![],
+            joint_checkpoint_ids: vec![],
+            joint_episode_ids: vec![],
+            actionable: false,
+        };
+
+        persist_training_selection(&root, &manifest).unwrap();
+
+        let stored: trading_research::shock_oos_quality::ShockOosTrainingSelectionV1 =
+            atomic_json::read(&root.join("training_selection_v1.json")).unwrap();
+        assert_eq!(stored, manifest);
+        fs::remove_dir_all(root).ok();
     }
 
     #[test]
