@@ -83,6 +83,25 @@ pub fn should_emit_progress(
     previous != Some(current)
 }
 
+pub fn should_emit_noninteractive_progress(
+    previous: Option<&ProgressSnapshot>,
+    current: &ProgressSnapshot,
+) -> bool {
+    let Some(previous) = previous else {
+        return true;
+    };
+    let normalize = |snapshot: &ProgressSnapshot| {
+        let mut normalized = snapshot.clone();
+        normalized.market_spinner_index = 0;
+        normalized.market_stalled_ms = normalized.market_stalled_ms.map(|_| 0);
+        if let Some(supervisor) = normalized.supervisor.as_mut() {
+            supervisor.remaining_ms = None;
+        }
+        normalized
+    };
+    normalize(previous) != normalize(current)
+}
+
 fn progress_bar(completed: usize) -> (String, f64) {
     let bounded = completed.min(SAMPLE_TARGET);
     let filled = ((bounded * PROGRESS_BAR_WIDTH) + SAMPLE_TARGET / 2) / SAMPLE_TARGET;
@@ -1076,6 +1095,53 @@ mod tests {
         };
         assert!(should_emit_progress(Some(&prior), &current));
         assert!(!should_emit_progress(Some(&current), &current));
+    }
+
+    #[test]
+    fn noninteractive_progress_ignores_animation_and_countdown_ticks() {
+        let prior = ProgressSnapshot {
+            status: "WAITING_FOR_FULL_GRADE".into(),
+            observations: 10,
+            settlements: 9,
+            pending_settlements: 1,
+            unavailable_settlements: 0,
+            wall_settlements: 8,
+            wall_pending_settlements: 1,
+            wall_quarantined: 0,
+            trade_only_observations: 1,
+            triggers: 2,
+            market_spinner_index: 1,
+            market_stalled_ms: Some(500),
+            supervisor: Some(SupervisorProgressSnapshot {
+                phase: "DEGRADED_GRACE".into(),
+                remaining_ms: Some(9_000),
+                blockers: vec!["DEPTH_UNAVAILABLE".into()],
+            }),
+            failed_retest: None,
+        };
+        let mut animation_tick = prior.clone();
+        animation_tick.market_spinner_index = 2;
+        animation_tick.market_stalled_ms = Some(1_000);
+        animation_tick.supervisor.as_mut().unwrap().remaining_ms = Some(8_500);
+
+        assert!(!should_emit_noninteractive_progress(
+            Some(&prior),
+            &animation_tick
+        ));
+
+        let mut recovered = animation_tick.clone();
+        recovered.market_stalled_ms = None;
+        assert!(should_emit_noninteractive_progress(
+            Some(&animation_tick),
+            &recovered
+        ));
+
+        let mut new_sample = animation_tick.clone();
+        new_sample.observations += 1;
+        assert!(should_emit_noninteractive_progress(
+            Some(&animation_tick),
+            &new_sample
+        ));
     }
 
     #[test]

@@ -42,7 +42,8 @@ use trading_research::{
         FailedRetestProgressSnapshot, PROTOCOL, ProgressSnapshot, ShockObservation,
         ShockSettlement, SupervisorProgressSnapshot, advance_market_spinner,
         build_dynamic_wall_frame, evaluate_phase, progress_line, settle_observation,
-        should_emit_progress, terminal_progress_clear_for, terminal_progress_frame,
+        should_emit_noninteractive_progress, should_emit_progress, terminal_progress_clear_for,
+        terminal_progress_frame,
     },
     shock_oos_quality::{
         SampleEligibility, ShockOosQualityLedger, classify_failed_retest_checkpoint,
@@ -139,6 +140,36 @@ fn independent_settled_episode_count(settlements: &[FailedRetestSettlementV1]) -
         .len()
 }
 
+fn supervisor_interrupted_checkpoint_ids(
+    checkpoint_ids: &BTreeSet<String>,
+    rejections: &[FailedRetestRejectionV1],
+) -> BTreeSet<String> {
+    const SUFFIX: &str = ":SUPERVISOR_QUALITY_INTERRUPTED";
+    rejections
+        .iter()
+        .filter(|rejection| rejection.reason == "SUPERVISOR_QUALITY_INTERRUPTED")
+        .filter_map(|rejection| rejection.rejection_id.strip_suffix(SUFFIX))
+        .filter(|checkpoint_id| checkpoint_ids.contains(*checkpoint_id))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn restore_failed_retest_attempted_settlements(
+    checkpoints: &[FailedRetestCheckpointV1],
+    rejections: &[FailedRetestRejectionV1],
+) -> BTreeSet<String> {
+    let mut restored = failed_retest_unavailable_checkpoint_ids(checkpoints, rejections);
+    let checkpoint_ids = checkpoints
+        .iter()
+        .map(|checkpoint| checkpoint.checkpoint_id.clone())
+        .collect();
+    restored.extend(supervisor_interrupted_checkpoint_ids(
+        &checkpoint_ids,
+        rejections,
+    ));
+    restored
+}
+
 impl FailedRetestRuntimeV1 {
     fn open(
         thresholds_path: &Path,
@@ -193,7 +224,7 @@ impl FailedRetestRuntimeV1 {
             .map(|row| row.identity.source_last_trade_id)
             .max();
         let attempted_settlements =
-            failed_retest_unavailable_checkpoint_ids(&checkpoints, &rejections);
+            restore_failed_retest_attempted_settlements(&checkpoints, &rejections);
         let (historical_settled_episodes, historical_independent_ten_minute_episodes) =
             read_historical_progress(history_report)?;
         Ok(Self {
@@ -698,7 +729,12 @@ fn emit_progress_snapshot(
     progress_line_open: &mut bool,
     last_progress: &mut Option<ProgressSnapshot>,
 ) -> Result<bool> {
-    if !should_emit_progress(last_progress.as_ref(), &progress) {
+    let should_emit = if interactive {
+        should_emit_progress(last_progress.as_ref(), &progress)
+    } else {
+        should_emit_noninteractive_progress(last_progress.as_ref(), &progress)
+    };
+    if !should_emit {
         return Ok(false);
     }
     if interactive {
@@ -1473,6 +1509,38 @@ mod tests {
         ];
 
         assert_eq!(independent_settled_episode_count(&rows), 2);
+    }
+
+    #[test]
+    fn supervisor_interruption_restores_only_known_checkpoint_attempts() {
+        let checkpoint_ids = BTreeSet::from(["checkpoint-a".to_string()]);
+        let rejection = |rejection_id: &str, reason: &str| FailedRetestRejectionV1 {
+            rejection_id: rejection_id.into(),
+            episode_id: Some("episode-a".into()),
+            recorded_at_ms: 1_000,
+            last_state: Some(FailedRetestStateV1::AbsorptionCandidate),
+            reason: reason.into(),
+            actionable: false,
+        };
+        let rows = vec![
+            rejection(
+                "checkpoint-a:SUPERVISOR_QUALITY_INTERRUPTED",
+                "SUPERVISOR_QUALITY_INTERRUPTED",
+            ),
+            rejection(
+                "episode-a:1000:SUPERVISOR_QUALITY_INTERRUPTED",
+                "SUPERVISOR_QUALITY_INTERRUPTED",
+            ),
+            rejection(
+                "checkpoint-a:SETTLEMENT_DEADLINE_MISSED",
+                "SETTLEMENT_DEADLINE_MISSED",
+            ),
+        ];
+
+        assert_eq!(
+            supervisor_interrupted_checkpoint_ids(&checkpoint_ids, &rows),
+            checkpoint_ids
+        );
     }
 
     #[test]
