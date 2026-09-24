@@ -236,4 +236,3 @@ Expected: PASS.
 **Step 4: Review final diff**
 
 Confirm `failed_retest_oos.rs`, canonical logs, artifacts, models, thresholds and source candidates are unchanged.
-

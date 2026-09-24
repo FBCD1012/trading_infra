@@ -59,4 +59,3 @@
 - 测试联合 checkpoint → episode 去重与十分钟非重叠计数。
 - 测试 CLI 历史、实时均按 episode 展示，并保留 checkpoint 与独立十分钟信息。
 - 使用现有账本副本重建视图，验证原始文件 SHA 不变，且当前 29 个监督中断 checkpoint 不再显示为待结算。
-
