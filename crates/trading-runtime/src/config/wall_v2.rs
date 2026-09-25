@@ -57,6 +57,8 @@ pub struct WallV2Config {
     pub attribution_wait_ms: u64,
     #[serde(default = "default_source_freshness_ms")]
     pub source_freshness_ms: u64,
+    #[serde(default = "default_freshness_state_retention_ms")]
+    pub freshness_state_retention_ms: u64,
     #[serde(default = "default_warmup_secs")]
     pub warmup_secs: u64,
     #[serde(default = "default_topology_interval_ms")]
@@ -152,6 +154,10 @@ impl WallV2Config {
             "wall_v2 freshness, warmup, and topology intervals must be positive"
         );
         ensure!(
+            self.freshness_state_retention_ms >= self.source_freshness_ms,
+            "wall_v2.freshness_state_retention_ms must be at least source_freshness_ms"
+        );
+        ensure!(
             self.minimum_free_disk_gib > 0,
             "wall_v2.minimum_free_disk_gib must be positive"
         );
@@ -195,6 +201,7 @@ impl Default for WallV2Config {
             confirmed_liquidity_secs: default_confirmed_liquidity_secs(),
             attribution_wait_ms: default_attribution_wait_ms(),
             source_freshness_ms: default_source_freshness_ms(),
+            freshness_state_retention_ms: default_freshness_state_retention_ms(),
             warmup_secs: default_warmup_secs(),
             topology_interval_ms: default_topology_interval_ms(),
             depth_context_path: default_depth_context_path(),
@@ -282,6 +289,9 @@ fn default_attribution_wait_ms() -> u64 {
 }
 fn default_source_freshness_ms() -> u64 {
     1_000
+}
+fn default_freshness_state_retention_ms() -> u64 {
+    3_000
 }
 fn default_warmup_secs() -> u64 {
     30

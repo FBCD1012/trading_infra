@@ -55,6 +55,7 @@ fn wall_v2_defaults_match_the_approved_deterministic_protocol() {
     assert_eq!(wall.maximum_candidate_distance_bps, 50.0);
     assert_eq!(wall.attribution_wait_ms, 250);
     assert_eq!(wall.source_freshness_ms, 1_000);
+    assert_eq!(wall.freshness_state_retention_ms, 3_000);
     assert_eq!(wall.warmup_secs, 30);
     assert_eq!(wall.topology_interval_ms, 1_000);
     assert_eq!(wall.minimum_free_disk_gib, 15);
@@ -110,6 +111,16 @@ fn wall_v2_validation_rejects_non_monotonic_boundaries_and_unsafe_thresholds() {
             .unwrap_err()
             .to_string()
             .contains("attribution_wait_ms")
+    );
+
+    let mut config = Config::default();
+    config.wall_v2.freshness_state_retention_ms = 999;
+    assert!(
+        config
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("freshness_state_retention_ms")
     );
 }
 

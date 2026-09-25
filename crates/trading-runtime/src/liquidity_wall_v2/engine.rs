@@ -36,6 +36,7 @@ pub struct LiquidityWallV2EnginePolicy {
     pub warmup_ms: i64,
     pub topology_interval_ms: i64,
     pub source_freshness_ms: i64,
+    pub freshness_state_retention_ms: i64,
     pub attribution_wait_ms: u64,
     pub vacuum_min_persistent_snapshots: u32,
     pub config_hash: String,
@@ -80,6 +81,8 @@ impl LiquidityWallV2EnginePolicy {
             warmup_ms: i64::try_from(config.warmup_secs.saturating_mul(1_000)).unwrap_or(i64::MAX),
             topology_interval_ms: i64::try_from(config.topology_interval_ms).unwrap_or(i64::MAX),
             source_freshness_ms: i64::try_from(config.source_freshness_ms).unwrap_or(i64::MAX),
+            freshness_state_retention_ms: i64::try_from(config.freshness_state_retention_ms)
+                .unwrap_or(i64::MAX),
             attribution_wait_ms: config.attribution_wait_ms,
             vacuum_min_persistent_snapshots: config.vacuum_min_persistent_snapshots,
             config_hash,
@@ -123,6 +126,7 @@ impl LiquidityWallV2EnginePolicy {
             warmup_ms: 30_000,
             topology_interval_ms: 1_000,
             source_freshness_ms: 1_000,
+            freshness_state_retention_ms: 3_000,
             attribution_wait_ms: 250,
             vacuum_min_persistent_snapshots: 3,
             config_hash: "sha256:test".into(),
@@ -340,6 +344,8 @@ pub struct LiquidityWallV2Engine {
     last_compute: WallDepthComputeTimings,
     policy: LiquidityWallV2EnginePolicy,
     healthy_since_ms: Option<i64>,
+    freshness_stale_since_ms: Option<i64>,
+    freshness_hard_invalidated: bool,
     last_observed_at_ms: Option<i64>,
     freshness_checked_at_ms: Option<i64>,
     sequence_continuous: bool,
@@ -423,6 +429,8 @@ impl LiquidityWallV2Engine {
             last_compute: Default::default(),
             policy,
             healthy_since_ms: None,
+            freshness_stale_since_ms: None,
+            freshness_hard_invalidated: false,
             last_observed_at_ms: None,
             freshness_checked_at_ms: None,
             sequence_continuous: false,
@@ -467,6 +475,8 @@ impl LiquidityWallV2Engine {
             })
         {
             self.healthy_since_ms = None;
+            self.freshness_stale_since_ms = None;
+            self.freshness_hard_invalidated = false;
             self.tracked_vacuums.clear();
         }
         let elapsed = checked_at_ms.saturating_sub(frame.observed_at_ms);
@@ -490,10 +500,46 @@ impl LiquidityWallV2Engine {
         }
         self.sequence_continuous = true;
         if self.sources_fresh {
+            if let Some(stale_since_ms) = self.freshness_stale_since_ms.take() {
+                tracing::info!(
+                    event_code = "wall.freshness.recovered",
+                    freshness_state = "HEALTHY",
+                    stale_duration_ms = checked_at_ms.saturating_sub(stale_since_ms),
+                    required_full_warmup = self.freshness_hard_invalidated,
+                    "Wall source freshness recovered"
+                );
+            }
+            self.freshness_hard_invalidated = false;
             self.healthy_since_ms.get_or_insert(frame.observed_at_ms);
         } else {
-            self.healthy_since_ms = None;
-            self.tracked_vacuums.clear();
+            let transient_started = self.freshness_stale_since_ms.is_none();
+            let stale_since_ms = *self.freshness_stale_since_ms.get_or_insert(checked_at_ms);
+            if transient_started {
+                tracing::warn!(
+                    event_code = "wall.freshness.transient_stale",
+                    freshness_state = "TRANSIENT_STALE",
+                    depth_age_ms = frame.depth_age_ms,
+                    book_ticker_age_ms = frame.book_ticker_age_ms,
+                    agg_trade_stream_healthy = frame.agg_trade_stream_healthy,
+                    retention_ms = self.policy.freshness_state_retention_ms,
+                    "Wall source freshness entered bounded retention"
+                );
+            }
+            let stale_duration_ms = checked_at_ms.saturating_sub(stale_since_ms);
+            if stale_duration_ms >= self.policy.freshness_state_retention_ms
+                && !self.freshness_hard_invalidated
+            {
+                self.healthy_since_ms = None;
+                self.tracked_vacuums.clear();
+                self.freshness_hard_invalidated = true;
+                tracing::warn!(
+                    event_code = "wall.freshness.hard_stale",
+                    freshness_state = "HARD_STALE",
+                    stale_duration_ms,
+                    retention_ms = self.policy.freshness_state_retention_ms,
+                    "Wall source freshness retention expired"
+                );
+            }
         }
         let attribution_started = std::time::Instant::now();
         let attribution_stage =
@@ -657,6 +703,8 @@ impl LiquidityWallV2Engine {
         self.last_observed_at_ms = Some(observed_at_ms);
         self.sequence_continuous = false;
         self.healthy_since_ms = None;
+        self.freshness_stale_since_ms = None;
+        self.freshness_hard_invalidated = false;
         for wall in &mut self.tracked {
             if wall.currently_visible {
                 wall.disappeared_count = wall.disappeared_count.saturating_add(1);
@@ -672,6 +720,8 @@ impl LiquidityWallV2Engine {
     pub fn reset_after_reconnect(&mut self, observed_at_ms: i64) {
         self.last_observed_at_ms = Some(observed_at_ms);
         self.healthy_since_ms = None;
+        self.freshness_stale_since_ms = None;
+        self.freshness_hard_invalidated = false;
         self.freshness_checked_at_ms = None;
         self.sequence_continuous = false;
         self.sources_fresh = false;
@@ -1397,6 +1447,64 @@ mod tests {
             wall.state == WallLifecycleStateV2::Unavailable
                 && wall.interpretation == WallInterpretationV2::Unavailable
         }));
+    }
+
+    #[test]
+    fn transient_source_staleness_rejects_samples_without_restarting_warmup() {
+        let mut policy = LiquidityWallV2EnginePolicy::test_policy();
+        policy.warmup_ms = 1_000;
+        policy.freshness_state_retention_ms = 3_000;
+        let mut engine = LiquidityWallV2Engine::new(policy);
+        engine.observe_depth_at(frame(0, 1), 0);
+        engine.observe_depth_at(frame(1_000, 2), 1_000);
+        assert!(engine.snapshot(1_000).warmed_up);
+
+        let mut stale = frame(1_100, 3);
+        stale.book_ticker_age_ms = 1_194;
+        engine.observe_depth_at(stale, 1_100);
+        assert!(!engine.snapshot(1_100).warmed_up);
+
+        let mut update_id = 4;
+        for at_ms in (1_200..=4_000).step_by(100) {
+            let mut stale = frame(at_ms, update_id);
+            stale.book_ticker_age_ms = 1_194;
+            engine.observe_depth_at(stale, at_ms);
+            update_id += 1;
+        }
+        let mut still_stale = frame(4_099, update_id);
+        still_stale.book_ticker_age_ms = 1_194;
+        engine.observe_depth_at(still_stale, 4_099);
+        assert!(!engine.snapshot(4_099).warmed_up);
+
+        engine.observe_depth_at(frame(4_100, update_id + 1), 4_100);
+        assert!(engine.snapshot(4_100).warmed_up);
+    }
+
+    #[test]
+    fn source_staleness_at_retention_limit_restarts_full_warmup() {
+        let mut policy = LiquidityWallV2EnginePolicy::test_policy();
+        policy.warmup_ms = 1_000;
+        policy.freshness_state_retention_ms = 3_000;
+        let mut engine = LiquidityWallV2Engine::new(policy);
+        engine.observe_depth_at(frame(0, 1), 0);
+        engine.observe_depth_at(frame(1_000, 2), 1_000);
+        assert!(engine.snapshot(1_000).warmed_up);
+
+        let mut stale = frame(1_100, 3);
+        stale.book_ticker_age_ms = 1_194;
+        engine.observe_depth_at(stale, 1_100);
+        let mut update_id = 4;
+        for at_ms in (1_200..=4_100).step_by(100) {
+            let mut timed_out = frame(at_ms, update_id);
+            timed_out.book_ticker_age_ms = 1_194;
+            engine.observe_depth_at(timed_out, at_ms);
+            update_id += 1;
+        }
+        engine.observe_depth_at(frame(4_101, update_id), 4_101);
+
+        assert!(!engine.snapshot(4_101).warmed_up);
+        engine.observe_depth_at(frame(5_101, update_id + 1), 5_101);
+        assert!(engine.snapshot(5_101).warmed_up);
     }
 
     #[test]

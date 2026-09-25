@@ -399,6 +399,7 @@ wall_v2:
   confirmed_liquidity_secs: 30
   attribution_wait_ms: 250
   source_freshness_ms: 1000
+  freshness_state_retention_ms: 3000
   warmup_secs: 30
   topology_interval_ms: 1000
   depth_context_path: logs/depth_context_v1.csv
