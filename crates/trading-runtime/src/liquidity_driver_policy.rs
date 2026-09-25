@@ -62,12 +62,9 @@ impl AggTradeRecoveryCursor {
             self.observed_high_watermark = Some(id);
             return;
         };
-        let gap_was_open = self
-            .observed_high_watermark
-            .is_some_and(|high| high > last_contiguous_id);
         self.observed_high_watermark =
             Some(self.observed_high_watermark.map_or(id, |high| high.max(id)));
-        if !gap_was_open && id == last_contiguous_id.saturating_add(1) {
+        if id == last_contiguous_id.saturating_add(1) {
             self.last_contiguous_id = Some(id);
         }
     }
@@ -272,6 +269,20 @@ mod recovery_cursor_tests {
         assert!(cursor.has_gap());
 
         cursor.observe_recovered_ids([103, 104, 105, 106]);
+        assert!(!cursor.has_gap());
+        assert_eq!(cursor.next_expected_id(), Some(107));
+    }
+
+    #[test]
+    fn journaled_recovery_frames_close_gap_when_replayed_in_order() {
+        let mut cursor = AggTradeRecoveryCursor::default();
+        cursor.observe_live_id(100);
+        cursor.observe_live_id(106);
+
+        for id in 101..=106 {
+            cursor.observe_live_id(id);
+        }
+
         assert!(!cursor.has_gap());
         assert_eq!(cursor.next_expected_id(), Some(107));
     }
