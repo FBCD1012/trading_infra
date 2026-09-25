@@ -642,6 +642,8 @@ impl std::fmt::Debug for MarketTapeReader {
 
 impl MarketTapeReader {
     fn open(state: Arc<StreamState>) -> anyhow::Result<Self> {
+        let active_file_guard = state.active_file_lock.lock().unwrap();
+        let active_epoch = state.active_epoch.load(Ordering::Acquire);
         let file = OpenOptions::new()
             .read(true)
             .open(&state.active_path)
@@ -656,28 +658,49 @@ impl MarketTapeReader {
             checkpoint_sequence <= state.durable_sequence.load(Ordering::Acquire),
             "market tape checkpoint is ahead of durable sequence"
         );
-        let active_epoch = state.active_epoch.load(Ordering::Acquire);
-        let closed_segments = closed_segment_paths(
-            state
-                .active_path
-                .parent()
-                .context("market tape stream has no directory")?,
-        )?
-        .into();
+        let can_resume_recovered_active = checkpoint_sequence == state.recovered_sequence
+            && active_epoch == state.recovered_active_epoch;
+        let initial_offset = if can_resume_recovered_active {
+            state.recovered_active_resume_offset
+        } else {
+            0
+        };
+        let (closed_segments, last_delivered_generation) = if can_resume_recovered_active {
+            (
+                VecDeque::new(),
+                if state.recovered_last_data_generation > 0 {
+                    Some(state.recovered_last_data_generation)
+                } else {
+                    (state.recovered_sequence > 0).then_some(0)
+                },
+            )
+        } else {
+            closed_segments_after_checkpoint(
+                state
+                    .active_path
+                    .parent()
+                    .context("market tape stream has no directory")?,
+                state.feed,
+                &state.symbol,
+                state.settings.max_frame_bytes,
+                checkpoint_sequence,
+            )?
+        };
         state
             .consumed_sequence
             .store(checkpoint_sequence, Ordering::Relaxed);
         state.reader_opened.store(true, Ordering::Release);
+        drop(active_file_guard);
         Ok(Self {
             state,
             file,
-            offset: 0,
+            offset: initial_offset,
             checkpoint_sequence,
             persisted_checkpoint_sequence: checkpoint_sequence,
             active_epoch,
             closed_segments,
             closed_cursor: None,
-            last_delivered_generation: None,
+            last_delivered_generation,
             pending_generation_transition: None,
         })
     }
@@ -722,9 +745,9 @@ impl MarketTapeReader {
         }
     }
 
-    /// Return every committed protocol record, including generation and gap
-    /// boundaries. Downstream attribution logic uses this to prevent state from
-    /// crossing an observed transport gap.
+    /// Return every committed protocol record from the reader's durable resume
+    /// cursor, including generation and gap boundaries. Downstream attribution
+    /// logic uses this to prevent state from crossing an observed transport gap.
     pub async fn next_record(&mut self) -> anyhow::Result<Option<CommittedMarketRawFrame>> {
         loop {
             if let Some(cursor) = self.closed_cursor.as_mut() {
@@ -746,8 +769,10 @@ impl MarketTapeReader {
                 self.closed_cursor = Some(Cursor::new(load_closed_segment(&path)?));
                 continue;
             }
-            let active_epoch = self.state.active_epoch.load(Ordering::Acquire);
-            if self.active_epoch != active_epoch {
+            let epoch_before = self.state.active_epoch.load(Ordering::Acquire);
+            if self.active_epoch != epoch_before {
+                let active_file_guard = self.state.active_file_lock.lock().unwrap();
+                let active_epoch = self.state.active_epoch.load(Ordering::Acquire);
                 self.file = OpenOptions::new()
                     .read(true)
                     .open(&self.state.active_path)
@@ -759,8 +784,14 @@ impl MarketTapeReader {
                     })?;
                 self.offset = 0;
                 self.active_epoch = active_epoch;
+                drop(active_file_guard);
+                continue;
             }
             let durable_offset = self.state.durable_offset.load(Ordering::Acquire);
+            let epoch_after = self.state.active_epoch.load(Ordering::Acquire);
+            if epoch_before != epoch_after {
+                continue;
+            }
             if self.offset < durable_offset {
                 let (record, next) = read_complete_frame_at(
                     &mut self.file,
@@ -1113,9 +1144,15 @@ struct StreamState {
     durable_sequence: AtomicU64,
     consumed_sequence: AtomicU64,
     durable_received_at_ms: AtomicU64,
+    durable_generation: AtomicU64,
+    durable_data_generation: AtomicU64,
     consumed_received_at_ms: AtomicU64,
     durable_offset: AtomicU64,
     next_generation: AtomicU64,
+    recovered_sequence: u64,
+    recovered_active_epoch: u64,
+    recovered_active_resume_offset: u64,
+    recovered_last_data_generation: u64,
     current_generation: AtomicU64,
     queue_bytes: AtomicU64,
     queue_high_water_bytes: AtomicU64,
@@ -1153,6 +1190,7 @@ struct StreamState {
     active_epoch: AtomicU64,
     compression_backlog: AtomicU64,
     archive_jobs: Mutex<Vec<JoinHandle<anyhow::Result<()>>>>,
+    active_file_lock: Mutex<()>,
     fatal_error: Mutex<Option<String>>,
     closed: AtomicBool,
     reader_opened: AtomicBool,
@@ -1202,6 +1240,7 @@ impl StreamState {
             closed_scan.last_sequence,
             closed_scan.last_generation,
             closed_scan.last_received_at_ms,
+            closed_scan.last_data_generation,
         )?;
         file.seek(SeekFrom::Start(scan.valid_bytes))?;
         let checkpoint_sequence = read_checkpoint(&checkpoint_path)?;
@@ -1212,6 +1251,15 @@ impl StreamState {
 
         let command_capacity = settings.batch_max_frames.saturating_mul(8).clamp(8, 65_536);
         let (sender, receiver) = mpsc::channel(command_capacity.saturating_add(1));
+        const LEGACY_RECOVERY_GENERATION_FLOOR: u64 = 1_u64 << 62;
+        let next_generation = if scan.last_generation > 0 {
+            scan.last_generation.saturating_add(1)
+        } else if scan.last_sequence > 0 {
+            LEGACY_RECOVERY_GENERATION_FLOOR.saturating_add(now_epoch_ms())
+        } else {
+            1
+        };
+        let recovered_active_epoch = closed_scan.max_segment_epoch.saturating_add(1).max(1);
         let state = Arc::new(Self {
             settings: settings.clone(),
             feed,
@@ -1227,9 +1275,15 @@ impl StreamState {
             durable_sequence: AtomicU64::new(scan.last_sequence),
             consumed_sequence: AtomicU64::new(checkpoint_sequence),
             durable_received_at_ms: AtomicU64::new(scan.last_received_at_ms),
+            durable_generation: AtomicU64::new(scan.last_generation),
+            durable_data_generation: AtomicU64::new(scan.last_data_generation),
             consumed_received_at_ms: AtomicU64::new(0),
             durable_offset: AtomicU64::new(scan.valid_bytes),
-            next_generation: AtomicU64::new(scan.last_generation.saturating_add(1).max(1)),
+            next_generation: AtomicU64::new(next_generation),
+            recovered_sequence: scan.last_sequence,
+            recovered_active_epoch,
+            recovered_active_resume_offset: scan.last_data_end_offset,
+            recovered_last_data_generation: scan.last_data_generation,
             current_generation: AtomicU64::new(0),
             queue_bytes: AtomicU64::new(0),
             queue_high_water_bytes: AtomicU64::new(0),
@@ -1264,9 +1318,10 @@ impl StreamState {
             recoveries: AtomicU64::new(0),
             duplicate_frames: AtomicU64::new(0),
             parse_rejections: AtomicU64::new(0),
-            active_epoch: AtomicU64::new(closed_scan.max_segment_epoch.saturating_add(1).max(1)),
+            active_epoch: AtomicU64::new(recovered_active_epoch),
             compression_backlog: AtomicU64::new(0),
             archive_jobs: Mutex::new(Vec::new()),
+            active_file_lock: Mutex::new(()),
             fatal_error: Mutex::new(None),
             closed: AtomicBool::new(false),
             reader_opened: AtomicBool::new(false),
@@ -1755,6 +1810,38 @@ fn writer_loop(
                 state
                     .durable_sequence
                     .fetch_max(commit.durable_sequence, Ordering::Release);
+                if let Some(generation) = batch
+                    .iter()
+                    .filter_map(|command| match command {
+                        WriterCommand::Append { metadata, .. } => {
+                            Some(metadata.connection_generation)
+                        }
+                        WriterCommand::Shutdown { .. } | WriterCommand::Abort { .. } => None,
+                    })
+                    .max()
+                {
+                    state
+                        .durable_generation
+                        .fetch_max(generation, Ordering::Release);
+                }
+                if let Some(generation) = batch
+                    .iter()
+                    .filter_map(|command| match command {
+                        WriterCommand::Append { metadata, .. }
+                            if metadata.kind == MarketRawRecordKindV1::Data =>
+                        {
+                            Some(metadata.connection_generation)
+                        }
+                        WriterCommand::Append { .. }
+                        | WriterCommand::Shutdown { .. }
+                        | WriterCommand::Abort { .. } => None,
+                    })
+                    .max()
+                {
+                    state
+                        .durable_data_generation
+                        .fetch_max(generation, Ordering::Release);
+                }
                 if let Some(received_at_ms) = batch
                     .iter()
                     .filter_map(|command| match command {
@@ -1904,10 +1991,14 @@ fn should_rotate(
 
 fn rotate_active_segment(state: &Arc<StreamState>, file: &mut File) -> anyhow::Result<()> {
     file.sync_data()?;
+    let active_file_guard = state.active_file_lock.lock().unwrap();
     let closed_dir = state.active_path.parent().unwrap().join("closed");
     fs::create_dir_all(&closed_dir)?;
     let epoch = state.active_epoch.load(Ordering::Acquire);
     let sequence = state.durable_sequence.load(Ordering::Acquire);
+    let last_generation = state.durable_generation.load(Ordering::Acquire);
+    let last_data_generation = state.durable_data_generation.load(Ordering::Acquire);
+    let last_received_at_ms = state.durable_received_at_ms.load(Ordering::Acquire);
     let stem = format!(
         "segment-{epoch:06}-{}-{sequence:020}",
         Utc::now().format("%Y%m%dT%H%M%S%.3fZ")
@@ -1930,6 +2021,7 @@ fn rotate_active_segment(state: &Arc<StreamState>, file: &mut File) -> anyhow::R
     state.durable_offset.store(0, Ordering::Release);
     state.active_epoch.fetch_add(1, Ordering::AcqRel);
     state.notify.notify_waiters();
+    drop(active_file_guard);
 
     state.compression_backlog.fetch_add(1, Ordering::AcqRel);
     debug!(
@@ -1948,7 +2040,18 @@ fn rotate_active_segment(state: &Arc<StreamState>, file: &mut File) -> anyhow::R
             state.feed.as_str()
         ))
         .spawn(move || {
-            let result = archive_closed_segment(&archive_state, &raw_path, &stem);
+            let result = archive_closed_segment(
+                &archive_state,
+                &raw_path,
+                &stem,
+                ClosedSegmentTail {
+                    last_sequence: sequence,
+                    last_generation,
+                    last_data_generation,
+                    last_received_at_ms,
+                    segment_epoch: epoch,
+                },
+            );
             archive_state
                 .compression_backlog
                 .fetch_sub(1, Ordering::AcqRel);
@@ -1974,9 +2077,33 @@ struct MarketTapeSegmentManifestV1 {
     gzip_bytes: u64,
     gzip_sha256: String,
     closed_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_sequence: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_generation: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_data_generation: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_received_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    segment_epoch: Option<u64>,
 }
 
-fn archive_closed_segment(state: &StreamState, raw_path: &Path, stem: &str) -> anyhow::Result<()> {
+#[derive(Debug, Clone, Copy)]
+struct ClosedSegmentTail {
+    last_sequence: u64,
+    last_generation: u64,
+    last_data_generation: u64,
+    last_received_at_ms: u64,
+    segment_epoch: u64,
+}
+
+fn archive_closed_segment(
+    state: &StreamState,
+    raw_path: &Path,
+    stem: &str,
+    tail: ClosedSegmentTail,
+) -> anyhow::Result<()> {
     let mut verification = OpenOptions::new().read(true).write(true).open(raw_path)?;
     let raw_len = verification.metadata()?.len();
     let scan = scan_and_recover(
@@ -1984,6 +2111,7 @@ fn archive_closed_segment(state: &StreamState, raw_path: &Path, stem: &str) -> a
         state.feed,
         &state.symbol,
         state.settings.max_frame_bytes,
+        0,
         0,
         0,
         0,
@@ -2012,6 +2140,20 @@ fn archive_closed_segment(state: &StreamState, raw_path: &Path, stem: &str) -> a
     let gzip_bytes = fs::metadata(&gzip_temp)?.len();
     verify_gzip_matches(&gzip_temp, &raw_sha256)?;
 
+    let segment_name = parse_closed_segment_name(raw_path)?;
+    ensure!(
+        scan.last_sequence == 0 || scan.last_sequence == segment_name.durable_sequence,
+        "closed market tape filename sequence does not match durable content"
+    );
+    ensure!(
+        tail.last_sequence == segment_name.durable_sequence,
+        "closed market tape tail sequence does not match filename"
+    );
+    ensure!(
+        tail.segment_epoch == segment_name.epoch,
+        "closed market tape tail epoch does not match filename"
+    );
+
     let manifest_path = raw_path.with_file_name(format!("{stem}.manifest.json"));
     let manifest_temp = manifest_path.with_extension("json.tmp");
     let manifest = MarketTapeSegmentManifestV1 {
@@ -2023,6 +2165,11 @@ fn archive_closed_segment(state: &StreamState, raw_path: &Path, stem: &str) -> a
         gzip_bytes,
         gzip_sha256,
         closed_at: Utc::now(),
+        last_sequence: Some(tail.last_sequence),
+        last_generation: Some(tail.last_generation.max(scan.last_generation)),
+        last_data_generation: Some(tail.last_data_generation.max(scan.last_data_generation)),
+        last_received_at_ms: Some(tail.last_received_at_ms),
+        segment_epoch: Some(tail.segment_epoch),
     };
     {
         let mut output = OpenOptions::new()
@@ -2491,6 +2638,8 @@ struct ScanResult {
     truncated_bytes: u64,
     last_sequence: u64,
     last_generation: u64,
+    last_data_generation: u64,
+    last_data_end_offset: u64,
     last_received_at_ms: u64,
     max_segment_epoch: u64,
 }
@@ -2584,6 +2733,57 @@ fn closed_segment_paths(stream_directory: &Path) -> anyhow::Result<Vec<PathBuf>>
     Ok(keyed.into_iter().map(|(_, path)| path).collect())
 }
 
+fn closed_segments_after_checkpoint(
+    stream_directory: &Path,
+    expected_feed: MarketFeedKind,
+    expected_symbol: &str,
+    max_frame_bytes: usize,
+    checkpoint_sequence: u64,
+) -> anyhow::Result<(VecDeque<PathBuf>, Option<u64>)> {
+    let paths = closed_segment_paths(stream_directory)?;
+    let mut first_unconsumed = paths.len();
+    for (index, path) in paths.iter().enumerate() {
+        if parse_closed_segment_name(path)?.durable_sequence > checkpoint_sequence {
+            first_unconsumed = index;
+            break;
+        }
+    }
+    let mut last_delivered_generation = None;
+    for path in paths[..first_unconsumed].iter().rev() {
+        let is_gzip = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(".gz"));
+        if is_gzip {
+            let manifest = read_manifest_for_segment(path)?;
+            match manifest.last_data_generation {
+                Some(generation) if generation > 0 => {
+                    last_delivered_generation = Some(generation);
+                    break;
+                }
+                Some(_) => continue,
+                None => {
+                    last_delivered_generation = Some(0);
+                    break;
+                }
+            }
+        } else {
+            let scan = scan_closed_segment(path, expected_feed, expected_symbol, max_frame_bytes)?;
+            if scan.last_data_generation > 0 {
+                last_delivered_generation = Some(scan.last_data_generation);
+                break;
+            }
+        }
+    }
+    if last_delivered_generation.is_none() && checkpoint_sequence > 0 {
+        last_delivered_generation = Some(0);
+    }
+    Ok((
+        paths.into_iter().skip(first_unconsumed).collect(),
+        last_delivered_generation,
+    ))
+}
+
 fn load_closed_segment(path: &Path) -> anyhow::Result<Vec<u8>> {
     let name = path
         .file_name()
@@ -2597,15 +2797,7 @@ fn load_closed_segment(path: &Path) -> anyhow::Result<Vec<u8>> {
     let stem = name
         .strip_suffix(".market-tape-v1.gz")
         .context("invalid market tape gzip name")?;
-    let manifest_path = path.with_file_name(format!("{stem}.manifest.json"));
-    let manifest: MarketTapeSegmentManifestV1 =
-        serde_json::from_slice(&fs::read(&manifest_path).with_context(|| {
-            format!("missing market tape manifest {}", manifest_path.display())
-        })?)?;
-    ensure!(
-        manifest.schema_version == "market_tape_segment_manifest.v1",
-        "unsupported market tape segment manifest"
-    );
+    let manifest = read_segment_manifest(path, stem)?;
     ensure!(
         sha256_file(path)? == manifest.gzip_sha256,
         "market tape gzip checksum mismatch"
@@ -2623,62 +2815,192 @@ fn load_closed_segment(path: &Path) -> anyhow::Result<Vec<u8>> {
     Ok(decoded)
 }
 
+fn read_segment_manifest(
+    gzip_path: &Path,
+    stem: &str,
+) -> anyhow::Result<MarketTapeSegmentManifestV1> {
+    let manifest_path = gzip_path.with_file_name(format!("{stem}.manifest.json"));
+    let manifest: MarketTapeSegmentManifestV1 =
+        serde_json::from_slice(&fs::read(&manifest_path).with_context(|| {
+            format!("missing market tape manifest {}", manifest_path.display())
+        })?)?;
+    ensure!(
+        manifest.schema_version == "market_tape_segment_manifest.v1",
+        "unsupported market tape segment manifest"
+    );
+    Ok(manifest)
+}
+
+fn read_manifest_for_segment(path: &Path) -> anyhow::Result<MarketTapeSegmentManifestV1> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("invalid market tape gzip path")?;
+    let stem = name
+        .strip_suffix(".market-tape-v1.gz")
+        .context("invalid market tape gzip name")?;
+    read_segment_manifest(path, stem)
+}
+
+fn scan_closed_segment(
+    path: &Path,
+    expected_feed: MarketFeedKind,
+    expected_symbol: &str,
+    max_frame_bytes: usize,
+) -> anyhow::Result<ScanResult> {
+    let bytes = load_closed_segment(path)?;
+    let mut cursor = Cursor::new(bytes);
+    let limit = cursor.get_ref().len() as u64;
+    let mut last_sequence = 0_u64;
+    let mut last_generation = 0_u64;
+    let mut last_data_generation = 0_u64;
+    let mut last_data_end_offset = 0_u64;
+    let mut last_received_at_ms = 0_u64;
+    while cursor.position() < limit {
+        let offset = cursor.position();
+        let (record, next) = read_complete_frame_at(&mut cursor, offset, limit, max_frame_bytes)
+            .with_context(|| format!("invalid closed market tape {}", path.display()))?;
+        ensure!(
+            record.feed == expected_feed,
+            "closed market tape feed mismatch"
+        );
+        ensure!(
+            record.symbol == expected_symbol,
+            "closed market tape symbol mismatch"
+        );
+        last_generation = last_generation.max(record.connection_generation);
+        if let Some(identity) = record.identity {
+            ensure!(
+                identity.ingress_sequence > last_sequence,
+                "closed market tape ingress sequence is not strictly increasing"
+            );
+            last_sequence = identity.ingress_sequence;
+            last_data_generation = record.connection_generation;
+            last_data_end_offset = next;
+            last_received_at_ms =
+                u64::try_from(identity.received_at.timestamp_millis()).unwrap_or(0);
+        }
+        cursor.set_position(next);
+    }
+    Ok(ScanResult {
+        valid_bytes: limit,
+        truncated_bytes: 0,
+        last_sequence,
+        last_generation,
+        last_data_generation,
+        last_data_end_offset,
+        last_received_at_ms,
+        max_segment_epoch: 0,
+    })
+}
+
 fn scan_closed_segments(
     stream_directory: &Path,
     expected_feed: MarketFeedKind,
     expected_symbol: &str,
     max_frame_bytes: usize,
 ) -> anyhow::Result<ScanResult> {
+    let paths = closed_segment_paths(stream_directory)?;
     let mut last_sequence = 0_u64;
     let mut last_generation = 0_u64;
+    let mut last_data_generation = 0_u64;
     let mut last_received_at_ms = 0_u64;
     let mut valid_bytes = 0_u64;
     let mut max_segment_epoch = 0_u64;
-    for path in closed_segment_paths(stream_directory)? {
+    for (index, path) in paths.iter().enumerate() {
         let segment_name = parse_closed_segment_name(&path)?;
         max_segment_epoch = max_segment_epoch.max(segment_name.epoch);
-        let bytes = load_closed_segment(&path)?;
-        let mut cursor = Cursor::new(bytes);
-        let limit = cursor.get_ref().len() as u64;
-        while cursor.position() < limit {
-            let offset = cursor.position();
-            let (record, next) =
-                read_complete_frame_at(&mut cursor, offset, limit, max_frame_bytes)
-                    .with_context(|| format!("invalid closed market tape {}", path.display()))?;
-            ensure!(
-                record.feed == expected_feed,
-                "closed market tape feed mismatch"
-            );
-            ensure!(
-                record.symbol == expected_symbol,
-                "closed market tape symbol mismatch"
-            );
-            last_generation = last_generation.max(record.connection_generation);
-            if let Some(identity) = record.identity {
-                ensure!(
-                    identity.ingress_sequence > last_sequence,
-                    "closed market tape ingress sequence is not strictly increasing"
-                );
-                last_sequence = identity.ingress_sequence;
-                last_received_at_ms =
-                    u64::try_from(identity.received_at.timestamp_millis()).unwrap_or(0);
-            }
-            cursor.set_position(next);
-        }
         ensure!(
-            segment_name.durable_sequence == last_sequence,
-            "closed market tape filename sequence {} does not match durable content {} in {}",
-            segment_name.durable_sequence,
-            last_sequence,
-            path.display()
+            segment_name.durable_sequence >= last_sequence,
+            "closed market tape filename sequence moved backwards"
         );
-        valid_bytes = valid_bytes.saturating_add(limit);
+        let is_last = index + 1 == paths.len();
+        let is_gzip = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(".gz"));
+        let mut recovered = None;
+        if is_gzip {
+            let manifest = read_manifest_for_segment(path)?;
+            ensure!(
+                manifest.feed == expected_feed,
+                "closed market tape manifest feed mismatch"
+            );
+            ensure!(
+                manifest.symbol == expected_symbol,
+                "closed market tape manifest symbol mismatch"
+            );
+            ensure!(
+                fs::metadata(path)?.len() == manifest.gzip_bytes,
+                "closed market tape gzip length mismatch"
+            );
+            valid_bytes = valid_bytes.saturating_add(manifest.raw_bytes);
+            if let Some(manifest_sequence) = manifest.last_sequence {
+                ensure!(
+                    manifest_sequence == segment_name.durable_sequence,
+                    "closed market tape manifest sequence does not match filename"
+                );
+            }
+            if let Some(manifest_epoch) = manifest.segment_epoch {
+                ensure!(
+                    manifest_epoch == segment_name.epoch,
+                    "closed market tape manifest epoch does not match filename"
+                );
+            }
+            if is_last
+                && let (Some(sequence), Some(generation), Some(received_at_ms)) = (
+                    manifest.last_sequence,
+                    manifest.last_generation,
+                    manifest.last_received_at_ms,
+                )
+            {
+                recovered = Some((
+                    sequence,
+                    generation,
+                    manifest.last_data_generation.unwrap_or(0),
+                    received_at_ms,
+                ));
+            }
+        } else {
+            valid_bytes = valid_bytes.saturating_add(fs::metadata(path)?.len());
+        }
+
+        if !is_gzip {
+            let scan = scan_closed_segment(path, expected_feed, expected_symbol, max_frame_bytes)?;
+            ensure!(
+                scan.last_sequence == 0 || segment_name.durable_sequence == scan.last_sequence,
+                "closed market tape filename sequence {} does not match durable content {} in {}",
+                segment_name.durable_sequence,
+                scan.last_sequence,
+                path.display()
+            );
+            if is_last {
+                recovered = Some((
+                    segment_name.durable_sequence,
+                    scan.last_generation,
+                    scan.last_data_generation,
+                    scan.last_received_at_ms,
+                ));
+            }
+        } else if is_last && recovered.is_none() {
+            recovered = Some((segment_name.durable_sequence, 0, 0, 0));
+        }
+
+        last_sequence = segment_name.durable_sequence;
+        if let Some((sequence, generation, data_generation, received_at_ms)) = recovered {
+            last_sequence = sequence;
+            last_generation = generation;
+            last_data_generation = data_generation;
+            last_received_at_ms = received_at_ms;
+        }
     }
     Ok(ScanResult {
         valid_bytes,
         truncated_bytes: 0,
         last_sequence,
         last_generation,
+        last_data_generation,
+        last_data_end_offset: 0,
         last_received_at_ms,
         max_segment_epoch,
     })
@@ -2692,11 +3014,14 @@ fn scan_and_recover(
     initial_sequence: u64,
     initial_generation: u64,
     initial_received_at_ms: u64,
+    initial_data_generation: u64,
 ) -> anyhow::Result<ScanResult> {
     let file_len = file.metadata()?.len();
     let mut offset = 0_u64;
     let mut last_sequence = initial_sequence;
     let mut last_generation = initial_generation;
+    let mut last_data_generation = initial_data_generation;
+    let mut last_data_end_offset = 0_u64;
     let mut last_received_at_ms = initial_received_at_ms;
     while offset < file_len {
         let remaining = file_len - offset;
@@ -2708,6 +3033,8 @@ fn scan_and_recover(
                 truncated_bytes: remaining,
                 last_sequence,
                 last_generation,
+                last_data_generation,
+                last_data_end_offset,
                 last_received_at_ms,
                 max_segment_epoch: 0,
             });
@@ -2722,6 +3049,8 @@ fn scan_and_recover(
                     truncated_bytes: file_len - offset,
                     last_sequence,
                     last_generation,
+                    last_data_generation,
+                    last_data_end_offset,
                     last_received_at_ms,
                     max_segment_epoch: 0,
                 });
@@ -2750,6 +3079,8 @@ fn scan_and_recover(
                 "market tape ingress sequence is not strictly increasing"
             );
             last_sequence = identity.ingress_sequence;
+            last_data_generation = record.connection_generation;
+            last_data_end_offset = next;
             last_received_at_ms =
                 u64::try_from(identity.received_at.timestamp_millis()).unwrap_or(0);
         }
@@ -2760,6 +3091,8 @@ fn scan_and_recover(
         truncated_bytes: 0,
         last_sequence,
         last_generation,
+        last_data_generation,
+        last_data_end_offset,
         last_received_at_ms,
         max_segment_epoch: 0,
     })
@@ -3298,6 +3631,227 @@ mod tests {
             .end_generation(second_generation, "done")
             .await
             .unwrap();
+        guard.shutdown().await.unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn restart_keeps_last_data_generation_across_control_only_segments() {
+        let root = std::env::temp_dir().join(format!(
+            "market-tape-restart-generation-transition-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let settings = MarketTapeSettings {
+            root: root.clone(),
+            segment_max_bytes: 1,
+            minimum_free_disk_bytes: 1,
+            ..MarketTapeSettings::default()
+        };
+
+        let first_generation;
+        {
+            let (set, guard) = MarketTapeSet::open(
+                settings.clone(),
+                ProcessIdentity::with_ids("test", "session", "run-one"),
+            )
+            .unwrap();
+            let ingress = set.ingress(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+            let mut reader = set.reader(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+            first_generation = ingress.start_generation().await.unwrap();
+            let identity = ingress
+                .append(
+                    first_generation,
+                    Utc::now(),
+                    MarketFrameSourceV1::WebSocket,
+                    RawMarketPayload::Text(b"first".to_vec()),
+                )
+                .await
+                .unwrap();
+            let frame = reader.next_committed().await.unwrap().unwrap();
+            assert_eq!(frame.identity.as_ref(), Some(&identity));
+            reader.ack_consumed(&identity).unwrap();
+            reader.flush_checkpoint().unwrap();
+            ingress
+                .end_generation(first_generation, "gap")
+                .await
+                .unwrap();
+
+            let control_only_generation = ingress.start_generation().await.unwrap();
+            ingress
+                .end_generation(control_only_generation, "no data")
+                .await
+                .unwrap();
+            guard.shutdown().await.unwrap();
+        }
+
+        let (set, guard) = MarketTapeSet::open(
+            settings,
+            ProcessIdentity::with_ids("test", "session", "run-two"),
+        )
+        .unwrap();
+        let ingress = set.ingress(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+        let mut reader = set.reader(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+        let restarted_generation = ingress.start_generation().await.unwrap();
+        let identity = ingress
+            .append(
+                restarted_generation,
+                Utc::now(),
+                MarketFrameSourceV1::WebSocket,
+                RawMarketPayload::Text(b"after-restart".to_vec()),
+            )
+            .await
+            .unwrap();
+        let frame = reader.next_committed().await.unwrap().unwrap();
+        assert_eq!(frame.identity.as_ref(), Some(&identity));
+        assert_eq!(
+            reader.take_generation_transition(),
+            Some((first_generation, restarted_generation))
+        );
+        reader.ack_consumed(&identity).unwrap();
+        reader.flush_checkpoint().unwrap();
+        ingress
+            .end_generation(restarted_generation, "done")
+            .await
+            .unwrap();
+        guard.shutdown().await.unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn reader_does_not_apply_recovered_offset_after_preopen_rotation() {
+        let root = std::env::temp_dir().join(format!(
+            "market-tape-reader-fast-resume-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let settings = MarketTapeSettings {
+            root: root.clone(),
+            segment_max_bytes: 1,
+            minimum_free_disk_bytes: 1,
+            ..MarketTapeSettings::default()
+        };
+        let first_generation;
+        {
+            let (set, guard) = MarketTapeSet::open(
+                settings.clone(),
+                ProcessIdentity::with_ids("test", "session", "run-one"),
+            )
+            .unwrap();
+            let ingress = set.ingress(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+            let mut reader = set.reader(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+            first_generation = ingress.start_generation().await.unwrap();
+            let identity = ingress
+                .append(
+                    first_generation,
+                    Utc::now(),
+                    MarketFrameSourceV1::WebSocket,
+                    RawMarketPayload::Text(b"consumed".to_vec()),
+                )
+                .await
+                .unwrap();
+            let frame = reader.next_committed().await.unwrap().unwrap();
+            assert_eq!(frame.identity.as_ref(), Some(&identity));
+            reader.ack_consumed(&identity).unwrap();
+            reader.flush_checkpoint().unwrap();
+            ingress
+                .end_generation(first_generation, "done")
+                .await
+                .unwrap();
+            guard.shutdown().await.unwrap();
+        }
+
+        let (set, guard) = MarketTapeSet::open(
+            settings,
+            ProcessIdentity::with_ids("test", "session", "run-two"),
+        )
+        .unwrap();
+        let ingress = set.ingress(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+        let restarted_generation = ingress.start_generation().await.unwrap();
+        let appended = ingress
+            .append(
+                restarted_generation,
+                Utc::now(),
+                MarketFrameSourceV1::WebSocket,
+                RawMarketPayload::Text(b"committed-before-reader-open".to_vec()),
+            )
+            .await
+            .unwrap();
+        let mut reader = set.reader(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+        assert!(reader.offset < reader.state.durable_offset.load(Ordering::Acquire));
+        let frame = reader.next_committed().await.unwrap().unwrap();
+        assert_eq!(frame.identity.as_ref(), Some(&appended));
+        assert_eq!(
+            reader.take_generation_transition(),
+            Some((first_generation, restarted_generation))
+        );
+        reader.ack_consumed(&appended).unwrap();
+        reader.flush_checkpoint().unwrap();
+        ingress
+            .end_generation(restarted_generation, "done")
+            .await
+            .unwrap();
+        guard.shutdown().await.unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn reader_resumes_after_checkpointed_data_without_skipping_active_control_tail() {
+        let root = std::env::temp_dir().join(format!(
+            "market-tape-reader-control-resume-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let settings = MarketTapeSettings {
+            root: root.clone(),
+            minimum_free_disk_bytes: 1,
+            ..MarketTapeSettings::default()
+        };
+        {
+            let (set, guard) = MarketTapeSet::open(
+                settings.clone(),
+                ProcessIdentity::with_ids("test", "session", "run-one"),
+            )
+            .unwrap();
+            let ingress = set.ingress(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+            let mut reader = set.reader(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+            let generation = ingress.start_generation().await.unwrap();
+            let identity = ingress
+                .append(
+                    generation,
+                    Utc::now(),
+                    MarketFrameSourceV1::WebSocket,
+                    RawMarketPayload::Text(b"consumed".to_vec()),
+                )
+                .await
+                .unwrap();
+            let frame = reader.next_committed().await.unwrap().unwrap();
+            assert_eq!(frame.identity.as_ref(), Some(&identity));
+            reader.ack_consumed(&identity).unwrap();
+            reader.flush_checkpoint().unwrap();
+            ingress.end_generation(generation, "done").await.unwrap();
+            guard.shutdown().await.unwrap();
+        }
+
+        let (set, guard) = MarketTapeSet::open(
+            settings,
+            ProcessIdentity::with_ids("test", "session", "run-two"),
+        )
+        .unwrap();
+        set.ingress(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+        let mut reader = set.reader(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+        assert!(reader.offset < reader.state.durable_offset.load(Ordering::Acquire));
+        let record = reader.next_record().await.unwrap().unwrap();
+        assert_eq!(record.kind, MarketRawRecordKindV1::GenerationEnded);
         guard.shutdown().await.unwrap();
         fs::remove_dir_all(root).unwrap();
     }

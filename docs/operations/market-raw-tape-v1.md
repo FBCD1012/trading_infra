@@ -21,6 +21,8 @@ received_sequence → durable_sequence → consumed_sequence
 - byte budget、writer 队列、`sync_data` 或归档超时均失败关闭对应 feed；不得把未提交帧发布给业务层。
 - 活动段按 1 小时或 256MiB 轮转。关闭段校验后 gzip，并以 manifest 原子发布。
 - 启动只截断不完整尾帧；完整帧 checksum 错误直接停止该流。
+- 关闭分区 manifest 保存已校验的尾序号、控制记录连接代际、最后数据帧连接代际、最后接收时间和分区 epoch。正常重启只读取轻量 manifest 与完整活动段，不再解压重放已经消费的全部历史归档。旧 manifest 启动时只做 manifest、文件名和压缩长度的结构校验；其内容 checksum 在真正需要重放该分区时按原路径校验，无法恢复的数据代际以新的高位代际明确切断跨重启归因。
+- Reader 使用启动恢复时冻结的 sequence 与“最后已提交数据帧之后”偏移作为一致性恢复游标；writer 即使先提交新帧也不会把 reader 跳到新帧之后，数据帧之后尚未消费的 gap/generation 控制记录也会保留。
 - 只删除超过 7 天且有可验证 manifest 的关闭段。40GiB 预算或 15GiB 最低可用磁盘不能满足时失败关闭，不提前删除未过期事实。
 
 公共 WebSocket owner 每处理 64 个连续就绪业务帧主动让出调度，Ping、Pong、Close 与超时检查仍由 socket owner 管理。该公平性修复不依赖放大原有 1024 接收队列。

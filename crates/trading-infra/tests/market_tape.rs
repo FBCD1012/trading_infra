@@ -354,6 +354,23 @@ async fn verified_closed_segment_is_gzipped_and_reader_crosses_rotation() {
     );
     assert!(names.iter().any(|name| name.ends_with(".manifest.json")));
     assert!(!names.iter().any(|name| name.ends_with(".market-tape-v1")));
+    let manifest_path = fs::read_dir(&closed)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(".manifest.json"))
+        })
+        .unwrap();
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(manifest_path).unwrap()).unwrap();
+    assert!(manifest["last_sequence"].as_u64().is_some());
+    assert!(manifest["last_generation"].as_u64().is_some());
+    assert!(manifest["last_data_generation"].as_u64().is_some());
+    assert!(manifest["last_received_at_ms"].as_u64().is_some());
+    assert!(manifest["segment_epoch"].as_u64().is_some());
 
     fs::remove_file(root.join("book_ticker/BTCUSDT/consumer.checkpoint")).unwrap();
     let (reopened, reopened_guard) =
@@ -444,7 +461,20 @@ async fn legacy_duplicate_epochs_are_ordered_and_the_next_epoch_advances() {
             rest.strip_suffix(".market-tape-v1.gz").unwrap()
         ));
         fs::rename(&path, renamed_gzip).unwrap();
-        fs::rename(old_manifest, renamed_manifest).unwrap();
+        fs::rename(old_manifest, &renamed_manifest).unwrap();
+        let mut legacy_manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(&renamed_manifest).unwrap()).unwrap();
+        let object = legacy_manifest.as_object_mut().unwrap();
+        object.remove("last_sequence");
+        object.remove("last_generation");
+        object.remove("last_data_generation");
+        object.remove("last_received_at_ms");
+        object.remove("segment_epoch");
+        fs::write(
+            &renamed_manifest,
+            serde_json::to_vec_pretty(&legacy_manifest).unwrap(),
+        )
+        .unwrap();
     }
 
     let archived_epochs = || {
@@ -521,6 +551,234 @@ async fn legacy_duplicate_epochs_are_ordered_and_the_next_epoch_advances() {
 }
 
 #[tokio::test]
+async fn restart_skips_consumed_archives_instead_of_revalidating_full_history() {
+    let root = temp_root("fast-restart");
+    let mut rotating = settings(root.clone());
+    rotating.segment_max_bytes = 1;
+
+    {
+        let (set, guard) = MarketTapeSet::open(rotating.clone(), identity()).unwrap();
+        let ingress = set.ingress(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+        let mut reader = set.reader(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+        let generation = ingress.start_generation().await.unwrap();
+        for frame in 0..4_u8 {
+            let appended = ingress
+                .append(
+                    generation,
+                    Utc::now(),
+                    MarketFrameSourceV1::WebSocket,
+                    RawMarketPayload::Binary(vec![frame]),
+                )
+                .await
+                .unwrap();
+            let committed = reader.next_committed().await.unwrap().unwrap();
+            assert_eq!(committed.identity.as_ref(), Some(&appended));
+            reader.ack_consumed(&appended).unwrap();
+            reader.flush_checkpoint().unwrap();
+        }
+        ingress
+            .end_generation(generation, "fixture complete")
+            .await
+            .unwrap();
+        guard.shutdown().await.unwrap();
+    }
+
+    let closed = root.join("book_ticker/BTCUSDT/closed");
+    let mut gzip_paths = fs::read_dir(&closed)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(".market-tape-v1.gz"))
+        })
+        .collect::<Vec<_>>();
+    gzip_paths.sort();
+    assert!(gzip_paths.len() >= 2);
+    let oldest = &gzip_paths[0];
+    let mut bytes = fs::read(oldest).unwrap();
+    bytes[0] ^= 0xff;
+    fs::write(oldest, bytes).unwrap();
+
+    let (set, guard) = MarketTapeSet::open(rotating, identity()).unwrap();
+    let ingress = set.ingress(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+    let mut reader = set.reader(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+    let generation = ingress.start_generation().await.unwrap();
+    let appended = ingress
+        .append(
+            generation,
+            Utc::now(),
+            MarketFrameSourceV1::WebSocket,
+            RawMarketPayload::Text(b"after-fast-restart".to_vec()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(appended.ingress_sequence, 5);
+    let committed = reader.next_committed().await.unwrap().unwrap();
+    assert_eq!(committed.identity.as_ref(), Some(&appended));
+    reader.ack_consumed(&appended).unwrap();
+    reader.flush_checkpoint().unwrap();
+
+    guard.shutdown().await.unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn legacy_archive_with_empty_active_tail_starts_a_new_invalidation_generation() {
+    let root = temp_root("legacy-empty-active");
+    let mut rotating = settings(root.clone());
+    rotating.segment_max_bytes = 1;
+
+    {
+        let (set, guard) = MarketTapeSet::open(rotating.clone(), identity()).unwrap();
+        let ingress = set.ingress(MarketFeedKind::Depth, "BTCUSDT").unwrap();
+        let mut reader = set.reader(MarketFeedKind::Depth, "BTCUSDT").unwrap();
+        let generation = ingress.start_generation().await.unwrap();
+        let appended = ingress
+            .append(
+                generation,
+                Utc::now(),
+                MarketFrameSourceV1::WebSocket,
+                RawMarketPayload::Text(b"legacy".to_vec()),
+            )
+            .await
+            .unwrap();
+        let committed = reader.next_committed().await.unwrap().unwrap();
+        assert_eq!(committed.identity.as_ref(), Some(&appended));
+        reader.ack_consumed(&appended).unwrap();
+        reader.flush_checkpoint().unwrap();
+        ingress.end_generation(generation, "done").await.unwrap();
+        guard.shutdown().await.unwrap();
+    }
+
+    let stream = root.join("depth/BTCUSDT");
+    for entry in fs::read_dir(stream.join("closed")).unwrap() {
+        let path = entry.unwrap().path();
+        if !path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(".manifest.json"))
+        {
+            continue;
+        }
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let object = manifest.as_object_mut().unwrap();
+        object.remove("last_sequence");
+        object.remove("last_generation");
+        object.remove("last_data_generation");
+        object.remove("last_received_at_ms");
+        object.remove("segment_epoch");
+        fs::write(path, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+    }
+    fs::write(stream.join("active.market-tape-v1"), []).unwrap();
+
+    let (set, guard) = MarketTapeSet::open(rotating, identity()).unwrap();
+    let ingress = set.ingress(MarketFeedKind::Depth, "BTCUSDT").unwrap();
+    let mut reader = set.reader(MarketFeedKind::Depth, "BTCUSDT").unwrap();
+    let generation = ingress.start_generation().await.unwrap();
+    assert!(generation > 1_000_000_000_000);
+    let appended = ingress
+        .append(
+            generation,
+            Utc::now(),
+            MarketFrameSourceV1::WebSocket,
+            RawMarketPayload::Text(b"after-legacy-restart".to_vec()),
+        )
+        .await
+        .unwrap();
+    let committed = reader.next_committed().await.unwrap().unwrap();
+    assert_eq!(committed.identity.as_ref(), Some(&appended));
+    reader.ack_consumed(&appended).unwrap();
+    reader.flush_checkpoint().unwrap();
+    guard.shutdown().await.unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn rotated_manifest_records_the_generation_actually_durable_in_that_segment() {
+    let root = temp_root("manifest-durable-generation");
+    let mut rotating = settings(root.clone());
+    rotating.segment_max_bytes = 1;
+    let (set, guard) = MarketTapeSet::open(rotating, identity()).unwrap();
+    let ingress = set.ingress(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+    let mut reader = set.reader(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+
+    let first_generation = ingress.start_generation().await.unwrap();
+    let first = ingress
+        .append(
+            first_generation,
+            Utc::now(),
+            MarketFrameSourceV1::WebSocket,
+            RawMarketPayload::Text(b"first-generation".to_vec()),
+        )
+        .await
+        .unwrap();
+    let committed = reader.next_committed().await.unwrap().unwrap();
+    reader
+        .ack_consumed(committed.identity.as_ref().unwrap())
+        .unwrap();
+    reader.flush_checkpoint().unwrap();
+    ingress
+        .end_generation(first_generation, "generation complete")
+        .await
+        .unwrap();
+
+    let second_generation = ingress.start_generation().await.unwrap();
+    assert!(second_generation > first_generation);
+    let second = ingress
+        .append(
+            second_generation,
+            Utc::now(),
+            MarketFrameSourceV1::WebSocket,
+            RawMarketPayload::Text(b"second-generation".to_vec()),
+        )
+        .await
+        .unwrap();
+    let committed = reader.next_committed().await.unwrap().unwrap();
+    reader
+        .ack_consumed(committed.identity.as_ref().unwrap())
+        .unwrap();
+    reader.flush_checkpoint().unwrap();
+    ingress
+        .end_generation(second_generation, "done")
+        .await
+        .unwrap();
+    guard.shutdown().await.unwrap();
+
+    let closed = root.join("book_ticker/BTCUSDT/closed");
+    let manifest = fs::read_dir(closed)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    name.ends_with(&format!(
+                        "-{seq:020}.manifest.json",
+                        seq = first.ingress_sequence
+                    ))
+                })
+        })
+        .map(|path| serde_json::from_slice::<serde_json::Value>(&fs::read(path).unwrap()).unwrap())
+        .find(|manifest| manifest["last_data_generation"].as_u64().is_some())
+        .unwrap();
+    assert_eq!(
+        manifest["last_sequence"].as_u64(),
+        Some(first.ingress_sequence)
+    );
+    assert_eq!(
+        manifest["last_data_generation"].as_u64(),
+        Some(first_generation)
+    );
+    assert_eq!(second.ingress_sequence, first.ingress_sequence + 1);
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn rest_recovery_is_committed_then_consumed_through_the_same_ordered_tape() {
     let root = temp_root("rest-recovery");
     let (set, guard) = MarketTapeSet::open(settings(root.clone()), identity()).unwrap();
@@ -580,6 +838,30 @@ fn startup_refuses_to_delete_unexpired_data_when_budget_is_exhausted() {
     assert!(format!("{error:#}").contains("refusing to delete unexpired data"));
     assert!(root.join("protected.raw").exists());
     fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "read-only performance gate: set TRADING_MARKET_TAPE_RESTART_ROOT to a disposable archive clone"]
+async fn production_sized_archive_opens_without_full_history_replay() {
+    let root = PathBuf::from(
+        std::env::var("TRADING_MARKET_TAPE_RESTART_ROOT")
+            .expect("TRADING_MARKET_TAPE_RESTART_ROOT must point to a disposable archive clone"),
+    );
+    let mut tape_settings = settings(root);
+    tape_settings.retention_days = 36_500;
+    tape_settings.budget_bytes = u64::MAX;
+    let started = std::time::Instant::now();
+    let (set, guard) = MarketTapeSet::open(tape_settings, identity()).unwrap();
+    for feed in MarketFeedKind::ALL {
+        set.ingress(feed, "BTCUSDT").unwrap();
+        set.reader(feed, "BTCUSDT").unwrap();
+    }
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(30),
+        "production-sized archive recovery took {elapsed:?}"
+    );
+    guard.shutdown().await.unwrap();
 }
 
 #[tokio::test]
