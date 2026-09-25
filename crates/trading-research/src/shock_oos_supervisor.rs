@@ -345,7 +345,10 @@ pub fn quality_from_health_documents(
         .unwrap_or(false);
     let feeds = RequiredFeedHealth {
         depth: connected("depth") && fresh("last_depth_age_ms"),
-        agg_trade: connected("agg_trade") && fresh("last_agg_trade_age_ms"),
+        // A connected aggTrade socket with active transport supervision is
+        // healthy even when the market is briefly quiet. Event age describes
+        // activity, not transport continuity.
+        agg_trade: connected("agg_trade"),
         book_ticker: connected("book_ticker") && fresh("last_book_ticker_age_ms"),
         futures: connected("futures") || futures_fallback,
         liquidation_transport: connected("liquidation") || liquidation_fallback,
@@ -365,7 +368,7 @@ pub fn quality_from_health_documents(
         && wall
             .get("persistence_last_error")
             .is_none_or(Value::is_null);
-    let liquidity_execution_grade = liquidity
+    let aggregate_execution_grade = liquidity
         .get("latest_execution_grade")
         .and_then(Value::as_bool)
         .unwrap_or(false)
@@ -373,6 +376,20 @@ pub fn quality_from_health_documents(
             .get("high_confidence_ready")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+    // The generic high-confidence flag includes the age of the last trade.
+    // For event OOS, a quiet but connected aggTrade stream is still complete;
+    // require fresh order-book facts and structural readiness instead.
+    let structural_execution_grade = liquidity
+        .get("latest_orderbook_status")
+        .and_then(Value::as_str)
+        .is_some_and(|status| status.eq_ignore_ascii_case("ready"))
+        && liquidity
+            .get("latest_data_confidence")
+            .and_then(Value::as_str)
+            .is_some_and(|confidence| confidence.eq_ignore_ascii_case("high"))
+        && feeds.depth
+        && feeds.book_ticker;
+    let liquidity_execution_grade = aggregate_execution_grade || structural_execution_grade;
     let rest_cooldown_until_ms = gateway
         .get("cooldown_until_ms")
         .and_then(Value::as_i64)
@@ -524,8 +541,10 @@ mod tests {
         });
         let liquidity = serde_json::json!({
             "feed_transports": transports,
-            "latest_execution_grade": true,
-            "high_confidence_ready": true,
+            "latest_orderbook_status": "Ready",
+            "latest_data_confidence": "High",
+            "latest_execution_grade": false,
+            "high_confidence_ready": false,
             "last_depth_age_ms": 20,
             "last_agg_trade_age_ms": 30,
             "last_book_ticker_age_ms": 40,
@@ -547,6 +566,43 @@ mod tests {
         );
         assert!(quality.full_grade());
         assert!(!quality.oi_ready, "OI is diagnostic, not an admission gate");
+    }
+
+    #[test]
+    fn connected_quiet_agg_trade_transport_remains_available() {
+        let liquidity = serde_json::json!({
+            "feed_transports": {
+                "depth": {"connected": true},
+                "agg_trade": {"connected": true},
+                "book_ticker": {"connected": true},
+                "futures": {"connected": true},
+                "liquidation": {"connected": true}
+            },
+            "latest_orderbook_status": "Ready",
+            "latest_data_confidence": "High",
+            "latest_execution_grade": false,
+            "high_confidence_ready": false,
+            "last_depth_age_ms": 20,
+            "last_agg_trade_age_ms": 15_000,
+            "last_book_ticker_age_ms": 40
+        });
+        let wall = serde_json::json!({
+            "wall_engine_warmed_up": true,
+            "depth_sequence_continuous": true,
+            "persistence_paused_low_disk": false,
+            "persistence_last_error": null
+        });
+
+        let quality = quality_from_health_documents(
+            "session-a",
+            20_000,
+            &liquidity,
+            &wall,
+            &serde_json::json!({"cooldown_until_ms": null}),
+        );
+
+        assert!(quality.feeds.agg_trade);
+        assert!(quality.full_grade());
     }
 
     #[test]

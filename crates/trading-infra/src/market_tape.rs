@@ -23,7 +23,7 @@ use chrono::{DateTime, Utc};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::sync::{Notify, Semaphore, mpsc, oneshot, watch};
+use tokio::sync::{Mutex as AsyncMutex, Notify, Semaphore, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, error, info, warn};
 use trading_core::market_ingress::{MarketFeedKind, MarketFrameIdentityV1, MarketFrameSourceV1};
@@ -440,6 +440,11 @@ impl MarketTapeIngress {
         source: MarketFrameSourceV1,
         payload: RawMarketPayload,
     ) -> anyhow::Result<PendingMarketFrame> {
+        // Sequence allocation and writer admission must share one order. Live
+        // WebSocket frames and REST recovery frames can arrive on different
+        // Tokio worker threads; assigning the sequence before an async budget
+        // wait allowed N+1 to reach the writer before N.
+        let _ingress_order = self.state.ingress_order.lock().await;
         self.state.check_healthy()?;
         ensure!(generation > 0, "market tape generation must be positive");
         ensure!(
@@ -1191,6 +1196,7 @@ struct StreamState {
     compression_backlog: AtomicU64,
     archive_jobs: Mutex<Vec<JoinHandle<anyhow::Result<()>>>>,
     active_file_lock: Mutex<()>,
+    ingress_order: AsyncMutex<()>,
     fatal_error: Mutex<Option<String>>,
     closed: AtomicBool,
     reader_opened: AtomicBool,
@@ -1322,6 +1328,7 @@ impl StreamState {
             compression_backlog: AtomicU64::new(0),
             archive_jobs: Mutex::new(Vec::new()),
             active_file_lock: Mutex::new(()),
+            ingress_order: AsyncMutex::new(()),
             fatal_error: Mutex::new(None),
             closed: AtomicBool::new(false),
             reader_opened: AtomicBool::new(false),
@@ -3347,6 +3354,87 @@ fn cleanup_expired_verified_segments_locked(
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_ingress_sequences_follow_persisted_order() {
+        let root = std::env::temp_dir().join(format!(
+            "market-tape-concurrent-order-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let settings = MarketTapeSettings {
+            root: root.clone(),
+            commit_interval: Duration::from_millis(1),
+            batch_max_frames: 64,
+            minimum_free_disk_bytes: 1,
+            ..MarketTapeSettings::default()
+        };
+        let (set, guard) = MarketTapeSet::open(
+            settings.clone(),
+            ProcessIdentity::with_ids("test", "session", "run"),
+        )
+        .unwrap();
+        let ingress = set.ingress(MarketFeedKind::AggTrade, "BTCUSDT").unwrap();
+        let generation = ingress.start_generation().await.unwrap();
+        const FRAMES: usize = 4_096;
+        let barrier = Arc::new(tokio::sync::Barrier::new(FRAMES + 1));
+        let mut tasks = Vec::with_capacity(FRAMES);
+        for index in 0..FRAMES {
+            let ingress = ingress.clone();
+            let barrier = barrier.clone();
+            tasks.push(tokio::spawn(async move {
+                barrier.wait().await;
+                let source = if index % 2 == 0 {
+                    MarketFrameSourceV1::WebSocket
+                } else {
+                    MarketFrameSourceV1::RestRecovery
+                };
+                ingress
+                    .append(
+                        generation,
+                        Utc::now(),
+                        source,
+                        RawMarketPayload::Text(format!("frame-{index}").into_bytes()),
+                    )
+                    .await
+            }));
+        }
+        barrier.wait().await;
+        for task in tasks {
+            task.await.unwrap().unwrap();
+        }
+        ingress
+            .end_generation(generation, "test complete")
+            .await
+            .unwrap();
+        guard.shutdown().await.unwrap();
+
+        let active_path = root
+            .join(MarketFeedKind::AggTrade.as_str())
+            .join("BTCUSDT")
+            .join("active.market-tape-v1");
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&active_path)
+            .unwrap();
+        let scan = scan_and_recover(
+            &mut file,
+            MarketFeedKind::AggTrade,
+            "BTCUSDT",
+            settings.max_frame_bytes,
+            0,
+            0,
+            0,
+            0,
+        )
+        .unwrap();
+        assert_eq!(scan.last_sequence, FRAMES as u64);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[tokio::test]
     async fn sync_failure_rolls_back_batch_and_shutdown_does_not_hang() {

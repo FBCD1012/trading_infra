@@ -13,7 +13,9 @@ export TRADING_OBSERVABILITY_TERMINAL=0
 ARTIFACT="${SHOCK_OOS_ARTIFACT:-$RUNTIME_ROOT/artifacts/research_runs/shock_response_exhaustion_20260618_0916_03/frozen_exhaustion_candidate_v2.json}"
 OUTPUT_DIR="${SHOCK_OOS_OUTPUT_DIR:-$RUNTIME_ROOT/logs/shock_candidate_future_oos_v3}"
 FAILED_RETEST_THRESHOLDS="${FAILED_RETEST_THRESHOLDS:-$RUNTIME_ROOT/artifacts/research_runs/failed_retest_thresholds_v1_20260921_01/thresholds.json}"
-FAILED_RETEST_OUTPUT_DIR="${FAILED_RETEST_OUTPUT_DIR:-$RUNTIME_ROOT/logs/shock_candidate_future_oos_v6}"
+# The previous V6 generation is immutable. Runtime sample-admission and
+# settlement semantics changed, so the new build must never append to it.
+FAILED_RETEST_OUTPUT_DIR="${FAILED_RETEST_OUTPUT_DIR:-$RUNTIME_ROOT/logs/shock_candidate_future_oos_v6_5a202321f0ad}"
 FAILED_RETEST_HISTORY_OUTPUT_DIR="${FAILED_RETEST_HISTORY_OUTPUT_DIR:-$RUNTIME_ROOT/logs/shock_candidate_future_oos_v6_history}"
 FAILED_RETEST_HISTORY_REPORT="${FAILED_RETEST_HISTORY_REPORT:-$FAILED_RETEST_HISTORY_OUTPUT_DIR/report.json}"
 FAILED_RETEST_HISTORY_SOURCE_V5_DIR="${FAILED_RETEST_HISTORY_SOURCE_V5_DIR:-$RUNTIME_ROOT/logs/shock_candidate_future_oos_v5}"
@@ -80,7 +82,10 @@ OOS_ARGS=(
   --failed-retest-history-report "$FAILED_RETEST_HISTORY_REPORT"
   --supervisor-status-path "$SHOCK_OOS_SUPERVISOR_STATUS"
 )
-"$OOS_BINARY" "${OOS_ARGS[@]}" --validate-only
+if ! "$OOS_BINARY" "${OOS_ARGS[@]}" --validate-only; then
+  printf '[失败] OOS配置或身份不兼容；行情进程尚未启动，旧数据保持只读\n' >&2
+  exit 78
+fi
 
 BINANCE_REST_GATEWAY_BINARY="$GATEWAY_BINARY"
 BINANCE_REST_GATEWAY_BIND="$GATEWAY_BIND"
@@ -164,6 +169,10 @@ while true; do
     continue
   fi
   if [[ -z "$OOS_PID" ]] || ! process_is_running "$OOS_PID"; then
+    if ! "$OOS_BINARY" "${OOS_ARGS[@]}" --validate-only >/dev/null; then
+      printf '[失败] 多链CLI存在永久配置或身份错误，不再自动重启；旧数据保持只读\n' >&2
+      exit 78
+    fi
     restart_delay=$((5 << oos_restart_attempt))
     ((restart_delay <= 60)) || restart_delay=60
     if ((oos_restart_attempt < 4)); then oos_restart_attempt=$((oos_restart_attempt + 1)); fi

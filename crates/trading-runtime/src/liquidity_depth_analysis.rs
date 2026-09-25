@@ -92,7 +92,7 @@ impl DepthAnalysisState {
             return;
         }
         if live && self.delta.coverage.observe(&sample) {
-            self.invalidate_behavior(sample.local_received_at.timestamp_millis());
+            self.invalidate_behavior(sample.ts.timestamp_millis());
             if let Some(engine) = self.state.wall_v2.as_mut() {
                 engine.reset_after_reconnect(sample.local_received_at.timestamp_millis());
                 if let Some(id) = sample.aggregate_trade_id {
@@ -189,7 +189,12 @@ impl DepthAnalysisState {
         };
         let mid = (bid.price + ask.price) / 2.0;
         let symbol = self.policy.driver.futures_pair.clone();
-        self.update_trade_connection(input.trade_connection_ms, received_ms);
+        let exchange_interval_end_ms = input
+            .metadata
+            .transaction_time_ms
+            .or(input.metadata.exchange_event_time_ms)
+            .unwrap_or_else(|| input.since.timestamp_millis());
+        self.update_trade_connection(input.trade_connection_ms, exchange_interval_end_ms);
         drop(input_stage);
         let operation = self.observers.depth_analysis().begin(
             ComputeOperation::new("liquidity.depth_analysis")
@@ -344,7 +349,7 @@ impl DepthAnalysisState {
             );
         } else {
             if !input.receipt_interval_complete {
-                self.invalidate_behavior(received_ms);
+                self.invalidate_behavior(exchange_interval_end_ms);
             }
             self.enqueue_delta(input, generation);
         }

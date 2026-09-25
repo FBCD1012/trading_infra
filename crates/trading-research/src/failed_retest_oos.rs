@@ -365,7 +365,11 @@ pub fn failed_retest_unavailable_checkpoint_ids(
             rejections.iter().any(|rejection| {
                 matches!(
                     rejection.reason.as_str(),
-                    "SETTLEMENT_DEADLINE_MISSED" | "SETTLEMENT_SOURCE_RANGE_ENDED"
+                    "SETTLEMENT_DEADLINE_MISSED"
+                        | "SETTLEMENT_SOURCE_RANGE_ENDED"
+                        | "AGGTRADE_TRANSPORT_DISCONTINUITY"
+                        | "SOURCE_RUN_CHANGED"
+                        | "TRADE_CONTINUITY_REJECTED"
                 ) && rejection.episode_id.as_deref() == Some(checkpoint.episode_id.as_str())
                     && rejection.last_state == Some(checkpoint.state)
                     && rejection.rejection_id.starts_with(&prefix)
@@ -3090,5 +3094,32 @@ mod tests {
         assert_eq!(direction.hit_rate, Some(1.0));
         assert!(!report.calibrated);
         assert!(!report.actionable);
+    }
+
+    #[test]
+    fn true_trade_path_interruptions_remain_unavailable_after_restart() {
+        let checkpoint = first_checkpoint();
+        for reason in [
+            "AGGTRADE_TRANSPORT_DISCONTINUITY",
+            "SOURCE_RUN_CHANGED",
+            "TRADE_CONTINUITY_REJECTED",
+        ] {
+            let rejection = FailedRetestRejectionV1 {
+                rejection_id: format!("{}:{reason}", checkpoint.checkpoint_id),
+                episode_id: Some(checkpoint.episode_id.clone()),
+                recorded_at_ms: checkpoint.observed_at_ms + 1,
+                last_state: Some(checkpoint.state),
+                reason: reason.into(),
+                actionable: false,
+            };
+            assert_eq!(
+                failed_retest_unavailable_checkpoint_ids(
+                    std::slice::from_ref(&checkpoint),
+                    &[rejection]
+                ),
+                BTreeSet::from([checkpoint.checkpoint_id.clone()]),
+                "{reason} was forgotten during restart restoration"
+            );
+        }
     }
 }

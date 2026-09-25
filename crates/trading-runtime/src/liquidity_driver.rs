@@ -833,10 +833,11 @@ pub async fn watch(
                                 let transport_connected = trade_observer_driver.transport_snapshot().connected;
                                 let gap_free = !agg_trade_recovery_cursor.has_gap();
                                 let interval_complete = trade_rx.is_empty() && transport_connected && gap_free;
-                                let now = Utc::now();
-                                let idle_ms = i64::try_from(agg_trade_websocket_idle_timeout(&policy.driver).as_millis()).unwrap_or(i64::MAX);
-                                let stream_healthy = transport_connected && gap_free
-                                    && state.trade_buffer.last().is_some_and(|trade| now.signed_duration_since(trade.local_received_at).num_milliseconds() <= idle_ms);
+                                // Market silence is not a transport failure. The
+                                // socket owner already supervises heartbeat and
+                                // reconnect state; attribution only needs that
+                                // transport continuity plus a gap-free tape.
+                                let stream_healthy = transport_connected && gap_free;
                                 let execution_until_ms = tape_metadata.transaction_time_ms.or(tape_metadata.exchange_event_time_ms);
                                 let input = crate::liquidity_depth_analysis::DepthAnalysisInput {
                                     execution_since_ms: previous_depth_exchange_ms,

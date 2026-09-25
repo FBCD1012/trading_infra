@@ -183,7 +183,12 @@ impl DepthAnalysisState {
                 reason,
                 "no cancellation or behavior inferred without consumed trade coverage",
             );
-        self.invalidate_behavior(input.metadata.received_time_ms);
+        let exchange_interval_end_ms = input
+            .metadata
+            .transaction_time_ms
+            .or(input.metadata.exchange_event_time_ms)
+            .unwrap_or_else(|| input.since.timestamp_millis());
+        self.invalidate_behavior(exchange_interval_end_ms);
         generation.admit(|| {
             self.behavior_tx.send_replace(None);
         });

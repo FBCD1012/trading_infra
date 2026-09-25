@@ -303,6 +303,67 @@ async fn newer_rejected_frame_cannot_be_bridged_by_older_pending_attribution() {
 }
 
 #[tokio::test]
+async fn rejected_interval_uses_exchange_boundary_and_next_interval_recovers() {
+    let fixture = fixture();
+    let delta_path = fixture.root.join("delta.csv");
+    let worker = OrderedAnalysisWorker::start(
+        fixture.state,
+        16,
+        4,
+        DepthAnalysisState::reset,
+        DepthAnalysisState::finish,
+        || {},
+    )
+    .unwrap();
+
+    let mut rejected = input(1, 100, Arc::from([]), Arc::from([]));
+    let rejected_end = rejected.metadata.transaction_time_ms.unwrap() - 500;
+    rejected.metadata.exchange_event_time_ms = Some(rejected_end);
+    rejected.metadata.transaction_time_ms = Some(rejected_end);
+    rejected.trade_stream_healthy = false;
+    rejected.metadata.received_time_ms = rejected_end + 50;
+    worker.offer(true, move |state, generation| {
+        state.depth(rejected, generation)
+    });
+
+    let mut recovered = input(2, 100, Arc::from([]), Arc::from([]));
+    let recovered_end = rejected_end + 100;
+    recovered.execution_since_ms = Some(rejected_end);
+    recovered.since = DateTime::from_timestamp_millis(rejected_end).unwrap();
+    recovered.metadata.exchange_event_time_ms = Some(recovered_end);
+    recovered.metadata.transaction_time_ms = Some(recovered_end);
+    recovered.metadata.received_time_ms = recovered_end + 50;
+    let before = trade(
+        1,
+        DateTime::from_timestamp_millis(rejected_end - 1).unwrap(),
+    );
+    let after = trade(
+        2,
+        DateTime::from_timestamp_millis(recovered_end + 1).unwrap(),
+    );
+    worker.offer(false, move |state, _| state.trade(before, true));
+    worker.offer(false, move |state, _| state.trade(after, true));
+    worker.offer(true, move |state, generation| {
+        state.depth(recovered, generation)
+    });
+    fixture
+        .delta_ready_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("recovered interval should enter delta computation");
+    worker.offer(false, |state, generation| state.tick(generation));
+
+    worker.shutdown().unwrap();
+    fixture.maintenance.shutdown().await.unwrap();
+    fixture.maintenance_task.await.unwrap();
+    let delta = std::fs::read_to_string(&delta_path).unwrap_or_default();
+    assert!(
+        delta.lines().count() > 1,
+        "a clean exchange-time interval after a rejected interval did not recover"
+    );
+    std::fs::remove_dir_all(fixture.root).unwrap();
+}
+
+#[tokio::test]
 async fn live_trade_id_gap_revokes_wall_attribution_generation() {
     let fixture = fixture();
     let worker = OrderedAnalysisWorker::start(

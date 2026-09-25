@@ -257,7 +257,11 @@ fn unavailable_reason<'a>(
                 );
         let settlement_unavailable = matches!(
             rejection.reason.as_str(),
-            "SETTLEMENT_DEADLINE_MISSED" | "SETTLEMENT_SOURCE_RANGE_ENDED"
+            "SETTLEMENT_DEADLINE_MISSED"
+                | "SETTLEMENT_SOURCE_RANGE_ENDED"
+                | "AGGTRADE_TRANSPORT_DISCONTINUITY"
+                | "SOURCE_RUN_CHANGED"
+                | "TRADE_CONTINUITY_REJECTED"
         ) && rejection.episode_id.as_deref()
             == Some(checkpoint.episode_id.as_str())
             && rejection.last_state == Some(checkpoint.state)
@@ -682,5 +686,45 @@ mod tests {
                 .disposition,
             TrainingDisposition::Unavailable
         );
+    }
+
+    #[test]
+    fn training_selection_marks_trade_path_interruptions_unavailable() {
+        for reason in [
+            "AGGTRADE_TRANSPORT_DISCONTINUITY",
+            "SOURCE_RUN_CHANGED",
+            "TRADE_CONTINUITY_REJECTED",
+        ] {
+            let checkpoint = named_checkpoint(
+                "interrupted:FAILED_RETEST",
+                "interrupted",
+                FailedRetestEvidenceTierV1::DynamicWall,
+                vec![],
+            );
+            let decision = classify_failed_retest_checkpoint(&checkpoint, "build", 11_000);
+            let selection = build_failed_retest_training_selection(
+                TrainingSelectionIdentityV1 {
+                    thresholds_sha256: "thresholds".into(),
+                    source_candidate_sha256: "candidate".into(),
+                    build_sha: "build".into(),
+                },
+                20_000,
+                &[],
+                std::slice::from_ref(&checkpoint),
+                &[],
+                &[rejection(&checkpoint, reason)],
+                &[decision],
+            )
+            .unwrap();
+
+            assert_eq!(selection.counts.unavailable, 1, "{reason}");
+            assert_eq!(selection.counts.pending, 0, "{reason}");
+            assert_eq!(
+                selection.records[0].disposition,
+                TrainingDisposition::Unavailable,
+                "{reason}"
+            );
+            assert_eq!(selection.records[0].reason.as_deref(), Some(reason));
+        }
     }
 }

@@ -853,8 +853,10 @@ async fn production_sized_archive_opens_without_full_history_replay() {
     let started = std::time::Instant::now();
     let (set, guard) = MarketTapeSet::open(tape_settings, identity()).unwrap();
     for feed in MarketFeedKind::ALL {
-        set.ingress(feed, "BTCUSDT").unwrap();
-        set.reader(feed, "BTCUSDT").unwrap();
+        set.ingress(feed, "BTCUSDT")
+            .unwrap_or_else(|error| panic!("failed to open {feed:?} ingress: {error:#}"));
+        set.reader(feed, "BTCUSDT")
+            .unwrap_or_else(|error| panic!("failed to open {feed:?} reader: {error:#}"));
     }
     let elapsed = started.elapsed();
     assert!(

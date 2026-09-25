@@ -104,6 +104,47 @@ struct FailedRetestRuntimeV1 {
     historical_independent_ten_minute_episodes: usize,
 }
 
+fn failed_retest_identity(
+    thresholds_path: &Path,
+    source_candidate_sha256: &str,
+) -> Result<(FailedRetestThresholdsV1, FailedRetestOosIdentityV1)> {
+    let thresholds: FailedRetestThresholdsV1 = atomic_json::read(thresholds_path)?;
+    thresholds.validate()?;
+    let thresholds_sha256 = sha(thresholds_path)?;
+    let build_sha = format!(
+        "{:x}",
+        Sha256::digest(include_bytes!("../failed_retest_oos.rs"))
+    );
+    let identity = FailedRetestOosIdentityV1 {
+        schema_version: FAILED_RETEST_OOS_PROTOCOL_V6.into(),
+        seed_protocol: FAILED_RETEST_EVENT_SEED_PROTOCOL_V1.into(),
+        episode_protocol: "failed_retest_episode.v1".into(),
+        checkpoint_protocol: "failed_retest_checkpoint.v1".into(),
+        settlement_protocol: "failed_retest_settlement.v1".into(),
+        thresholds_sha256,
+        source_candidate_sha256: source_candidate_sha256.into(),
+        build_sha,
+        actionable: false,
+    };
+    Ok((thresholds, identity))
+}
+
+fn validate_existing_failed_retest_identity(
+    output_dir: &Path,
+    expected: &FailedRetestOosIdentityV1,
+) -> Result<()> {
+    let identity_path = output_dir.join("identity.json");
+    if !identity_path.exists() {
+        return Ok(());
+    }
+    let persisted: FailedRetestOosIdentityV1 = atomic_json::read(&identity_path)?;
+    ensure!(
+        persisted == *expected,
+        "FAILED_RETEST_OOS_IDENTITY_CHANGED_USE_NEW_DIRECTORY"
+    );
+    Ok(())
+}
+
 fn read_historical_progress(path: Option<&Path>) -> Result<(usize, usize, usize)> {
     let Some(path) = path else {
         return Ok((0, 0, 0));
@@ -180,24 +221,10 @@ impl FailedRetestRuntimeV1 {
         source_candidate_sha256: &str,
         history_report: Option<&Path>,
     ) -> Result<Self> {
-        let thresholds: FailedRetestThresholdsV1 = atomic_json::read(thresholds_path)?;
-        thresholds.validate()?;
-        let thresholds_sha256 = sha(thresholds_path)?;
-        let build_sha = format!(
-            "{:x}",
-            Sha256::digest(include_bytes!("../failed_retest_oos.rs"))
-        );
-        let identity = FailedRetestOosIdentityV1 {
-            schema_version: FAILED_RETEST_OOS_PROTOCOL_V6.into(),
-            seed_protocol: FAILED_RETEST_EVENT_SEED_PROTOCOL_V1.into(),
-            episode_protocol: "failed_retest_episode.v1".into(),
-            checkpoint_protocol: "failed_retest_checkpoint.v1".into(),
-            settlement_protocol: "failed_retest_settlement.v1".into(),
-            thresholds_sha256: thresholds_sha256.clone(),
-            source_candidate_sha256: source_candidate_sha256.into(),
-            build_sha: build_sha.clone(),
-            actionable: false,
-        };
+        let (thresholds, identity) =
+            failed_retest_identity(thresholds_path, source_candidate_sha256)?;
+        let thresholds_sha256 = identity.thresholds_sha256.clone();
+        let build_sha = identity.build_sha.clone();
         let ledger = FailedRetestLedgerV1::open(output_dir, &identity)?;
         let episodes: Vec<FailedRetestEpisodeV1> = read_jsonl(&output_dir.join("episodes.jsonl"))?;
         let checkpoints: Vec<FailedRetestCheckpointV1> =
@@ -630,8 +657,58 @@ fn summarize_rejections(rows: &[ShockRejectionV1]) -> RejectionSummary {
 fn is_terminal_settlement_rejection(reason: &str) -> bool {
     matches!(
         reason,
-        "SETTLEMENT_DEADLINE_MISSED" | "SUPERVISOR_QUALITY_INTERRUPTED"
+        "SETTLEMENT_DEADLINE_MISSED"
+            | "SUPERVISOR_QUALITY_INTERRUPTED"
+            | "AGGTRADE_TRANSPORT_DISCONTINUITY"
+            | "SOURCE_RUN_CHANGED"
+            | "TRADE_CONTINUITY_REJECTED"
     )
+}
+
+fn reserve_pending_baseline_settlements<'a>(
+    event_ids: impl IntoIterator<Item = &'a str>,
+    settled_ids: &BTreeSet<String>,
+    attempted: &mut BTreeSet<String>,
+) -> Vec<String> {
+    event_ids
+        .into_iter()
+        .filter(|event_id| !settled_ids.contains(*event_id))
+        .filter(|event_id| attempted.insert(format!("settlement:{event_id}")))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn invalidate_pending_baseline_settlements(
+    observations: &[ShockObservation],
+    settled_ids: &BTreeSet<String>,
+    attempted: &mut BTreeSet<String>,
+    rejection_path: &Path,
+    rejection_rows: &mut Vec<ShockRejectionV1>,
+    recorded_at_ms: i64,
+    reason: &str,
+) -> Result<()> {
+    ensure!(
+        is_terminal_settlement_rejection(reason),
+        "NON_TERMINAL_BASELINE_INVALIDATION_REASON"
+    );
+    for event_id in reserve_pending_baseline_settlements(
+        observations
+            .iter()
+            .map(|observation| observation.event_id.as_str()),
+        settled_ids,
+        attempted,
+    ) {
+        let rejection = ShockRejectionV1 {
+            event_id,
+            recorded_at_ms,
+            reason: reason.into(),
+            actionable: false,
+        };
+        append_jsonl(rejection_path, &rejection)?;
+        rejection_rows.push(rejection);
+    }
+    Ok(())
 }
 
 fn restore_attempted_rejections(rows: &[ShockRejectionV1]) -> BTreeSet<String> {
@@ -894,10 +971,14 @@ fn main() -> Result<()> {
     );
     let candidate: FrozenShockCandidate = atomic_json::read(&args.artifact)?;
     candidate.validate()?;
+    let model_sha = sha(&args.artifact)?;
     if args.validate_only {
-        if let Some(thresholds_path) = args.failed_retest_thresholds.as_ref() {
-            let thresholds: FailedRetestThresholdsV1 = atomic_json::read(thresholds_path)?;
-            thresholds.validate()?;
+        if let (Some(thresholds_path), Some(output_dir)) = (
+            args.failed_retest_thresholds.as_deref(),
+            args.failed_retest_output_dir.as_deref(),
+        ) {
+            let (_, identity) = failed_retest_identity(thresholds_path, &model_sha)?;
+            validate_existing_failed_retest_identity(output_dir, &identity)?;
         }
         read_historical_progress(args.failed_retest_history_report.as_deref())?;
         let v6 = if args.failed_retest_thresholds.is_some() {
@@ -923,7 +1004,6 @@ fn main() -> Result<()> {
         &args.output_dir.join("runtime.lock"),
         "shock candidate Future OOS",
     )?;
-    let model_sha = sha(&args.artifact)?;
     let identity = json!({"schema_version":PROTOCOL,"model_sha256":model_sha,"candidate_id":candidate.candidate_id,"frozen_horizons_ms":[5000,15000,30000],"sidecar_horizons_ms":[3000,5000,8000,13000,21000,30000,45000,60000],"wall_protocol":"liquidity_api_snapshot.v2","dynamic_wall_protocol":"dynamic_wall_frame.v1","wall_history_ms":60000,"wall_max_age_ms":2000,"dynamic_wall_affects_trigger":false,"actionable":false});
     let identity_path = args.output_dir.join("identity.json");
     if identity_path.exists() {
@@ -1011,123 +1091,27 @@ fn main() -> Result<()> {
     let mut wall_unavailable_emitted = false;
     while !stopped.load(Ordering::Relaxed) {
         let now = chrono::Utc::now().timestamp_millis();
-        let (admission_open, current_supervisor) = supervisor_admission(
+        let (accept_new_events, current_supervisor) = supervisor_admission(
             args.supervisor_status_path.as_deref(),
             &supervisor_session_id,
             now,
         );
         let supervisor_progress = current_supervisor;
-        if !admission_open {
-            if admission_was_open {
-                if let Some(runtime) = failed_retest_runtime.as_mut() {
-                    runtime
-                        .invalidate_pending_settlements(now, "SUPERVISOR_QUALITY_INTERRUPTED")?;
-                }
-                let rejected_ids = restore_attempted_rejections(&rejection_rows);
-                for observation in &observations {
-                    let settlement_id = format!("settlement:{}", observation.event_id);
-                    if settled_ids.contains(&observation.event_id)
-                        || rejected_ids.contains(&settlement_id)
-                    {
-                        continue;
-                    }
-                    let rejection = ShockRejectionV1 {
-                        event_id: observation.event_id.clone(),
-                        recorded_at_ms: now,
-                        reason: "SUPERVISOR_QUALITY_INTERRUPTED".into(),
-                        actionable: false,
-                    };
-                    append_jsonl(&rejection_path, &rejection)?;
-                    attempted.insert(settlement_id);
-                    rejection_rows.push(rejection);
-                }
-                trades.clear();
-                wall_snapshots.clear();
-                connection_identity = None;
-                last_market_trade_id = None;
-                observed_from_ms = now;
-            }
-            admission_was_open = false;
-            let market_stalled_ms = match client.fetch_fresh(now, DEADLINE_MS) {
-                Ok(facts) => {
-                    let latest_trade_id = facts
-                        .recent_agg_trades
-                        .iter()
-                        .filter_map(|trade| trade.aggregate_trade_id)
-                        .max();
-                    (last_market_trade_id, market_spinner_index) = advance_market_spinner(
-                        last_market_trade_id,
-                        latest_trade_id,
-                        market_spinner_index,
-                    );
-                    facts
-                        .recent_agg_trades
-                        .iter()
-                        .max_by_key(|trade| trade.ts)
-                        .map(|trade| now.saturating_sub(trade.ts.timestamp_millis()))
-                        .filter(|age_ms| *age_ms > 2_000)
-                        .map(|age_ms| age_ms / 100 * 100)
-                }
-                Err(_) => Some(now.saturating_sub(observed_from_ms)),
-            };
-            let progress = build_progress_snapshot(
-                "WAITING_FOR_FULL_GRADE",
-                &observations,
-                &settled_ids,
-                &rejection_rows,
-                market_spinner_index,
-                market_stalled_ms,
-                supervisor_progress,
-                failed_retest_runtime.as_ref(),
-            )?;
-            emit_progress_snapshot(
-                progress,
-                interactive,
-                &mut progress_line_open,
-                &mut last_progress,
-            )?;
-            thread::sleep(Duration::from_millis(args.interval_ms));
-            continue;
-        }
-        if !admission_was_open {
+        if !accept_new_events && admission_was_open {
             if let Some(runtime) = failed_retest_runtime.as_mut() {
-                runtime.invalidate_pending_settlements(now, "SUPERVISOR_QUALITY_INTERRUPTED")?;
+                // Stop state evolution across a degraded feature interval, but
+                // retain already-recorded checkpoints for their trade-only
+                // ten-minute settlement path.
+                runtime.terminate_active(now, "SUPERVISOR_NEW_EVENT_ADMISSION_CLOSED")?;
             }
-            let rejected_ids = restore_attempted_rejections(&rejection_rows);
-            for observation in &observations {
-                let settlement_id = format!("settlement:{}", observation.event_id);
-                if settled_ids.contains(&observation.event_id)
-                    || rejected_ids.contains(&settlement_id)
-                {
-                    continue;
-                }
-                let rejection = ShockRejectionV1 {
-                    event_id: observation.event_id.clone(),
-                    recorded_at_ms: now,
-                    reason: "SUPERVISOR_QUALITY_INTERRUPTED".into(),
-                    actionable: false,
-                };
-                append_jsonl(&rejection_path, &rejection)?;
-                attempted.insert(settlement_id);
-                rejection_rows.push(rejection);
-            }
-            trades.clear();
-            wall_snapshots.clear();
-            connection_identity = None;
-            last_market_trade_id = None;
-            observed_from_ms = now;
         }
-        admission_was_open = true;
+        admission_was_open = accept_new_events;
         let facts = match client.fetch_fresh(now, DEADLINE_MS) {
             Ok(facts) => facts,
             Err(error) => {
                 if let Some(runtime) = failed_retest_runtime.as_mut() {
                     runtime.terminate_active(now, "SOURCE_UNAVAILABLE")?;
                 }
-                connection_identity = None;
-                trades.clear();
-                last_market_trade_id = None;
-                observed_from_ms = now;
                 if !source_unavailable_emitted {
                     if interactive {
                         if progress_line_open {
@@ -1192,8 +1176,17 @@ fn main() -> Result<()> {
             .context("AGGTRADE_TRANSPORT_UNAVAILABLE")?;
         if !transport.connected || transport.outage_started_ms.is_some() {
             if let Some(runtime) = failed_retest_runtime.as_mut() {
-                runtime.terminate_active(now, "AGGTRADE_TRANSPORT_DISCONTINUITY")?;
+                runtime.invalidate_pending_settlements(now, "AGGTRADE_TRANSPORT_DISCONTINUITY")?;
             }
+            invalidate_pending_baseline_settlements(
+                &observations,
+                &settled_ids,
+                &mut attempted,
+                &rejection_path,
+                &mut rejection_rows,
+                now,
+                "AGGTRADE_TRANSPORT_DISCONTINUITY",
+            )?;
             connection_identity = None;
             trades.clear();
             last_market_trade_id = None;
@@ -1210,8 +1203,17 @@ fn main() -> Result<()> {
             .is_some_and(|old| old != &identity_now)
         {
             if let Some(runtime) = failed_retest_runtime.as_mut() {
-                runtime.terminate_active(now, "SOURCE_RUN_CHANGED")?;
+                runtime.invalidate_pending_settlements(now, "SOURCE_RUN_CHANGED")?;
             }
+            invalidate_pending_baseline_settlements(
+                &observations,
+                &settled_ids,
+                &mut attempted,
+                &rejection_path,
+                &mut rejection_rows,
+                now,
+                "SOURCE_RUN_CHANGED",
+            )?;
             trades.clear();
             last_market_trade_id = None;
             observed_from_ms = now;
@@ -1219,8 +1221,17 @@ fn main() -> Result<()> {
         connection_identity = Some(identity_now);
         if let Err(error) = merge_trades(&mut trades, &facts.recent_agg_trades, now) {
             if let Some(runtime) = failed_retest_runtime.as_mut() {
-                runtime.terminate_active(now, "TRADE_CONTINUITY_REJECTED")?;
+                runtime.invalidate_pending_settlements(now, "TRADE_CONTINUITY_REJECTED")?;
             }
+            invalidate_pending_baseline_settlements(
+                &observations,
+                &settled_ids,
+                &mut attempted,
+                &rejection_path,
+                &mut rejection_rows,
+                now,
+                "TRADE_CONTINUITY_REJECTED",
+            )?;
             trades.clear();
             last_market_trade_id = None;
             observed_from_ms = now;
@@ -1241,7 +1252,7 @@ fn main() -> Result<()> {
             .filter(|age_ms| *age_ms > 2_000)
             .map(|age_ms| age_ms / 100 * 100);
         let events = trade_events(&trades);
-        if let Some(runtime) = failed_retest_runtime.as_mut() {
+        if accept_new_events && let Some(runtime) = failed_retest_runtime.as_mut() {
             runtime.try_seed_event(
                 &events,
                 &mut wall_snapshots,
@@ -1249,59 +1260,63 @@ fn main() -> Result<()> {
             )?;
         }
         let window = now.div_euclid(WINDOW_MS) * WINDOW_MS;
-        for phase in [120_000, 180_000] {
-            let cutoff = window + phase;
-            let event_id = format!("shock-oos:BTCUSDT:{window}:{phase}");
-            if observed_ids.contains(&event_id)
-                || attempted.contains(&event_id)
-                || now < cutoff + 1_000
-            {
-                continue;
-            }
-            attempted.insert(event_id.clone());
-            let result = (|| {
-                ensure!(now <= cutoff + DEADLINE_MS, "PHASE_DEADLINE_MISSED");
-                ensure!(
-                    started_ms <= cutoff - INPUT_HISTORY_MS
-                        && observed_from_ms <= cutoff - INPUT_HISTORY_MS
-                        && connected_at <= cutoff - INPUT_HISTORY_MS,
-                    "INPUT_HISTORY_WARMING_UP"
-                );
-                let mut observation = evaluate_phase(&candidate, &events, window, phase, now)?;
-                observation.dynamic_wall = build_dynamic_wall_frame(
-                    wall_snapshots.make_contiguous(),
-                    &events,
-                    cutoff,
-                    observation.entry_price,
-                );
-                observation.dynamic_wall_unavailable_reason = observation
-                    .dynamic_wall
-                    .is_none()
-                    .then(|| "NO_CAUSAL_TRAINING_GRADE_WALL_HISTORY".into());
-                Ok(observation)
-            })();
-            match result {
-                Ok(row) => {
-                    append_jsonl(&observation_path, &row)?;
-                    observed_ids.insert(row.event_id.clone());
-                    observations.push(row);
+        if accept_new_events {
+            for phase in [120_000, 180_000] {
+                let cutoff = window + phase;
+                let event_id = format!("shock-oos:BTCUSDT:{window}:{phase}");
+                if observed_ids.contains(&event_id)
+                    || attempted.contains(&event_id)
+                    || now < cutoff + 1_000
+                {
+                    continue;
                 }
-                Err(error) => {
-                    let reason = error.to_string();
-                    *session_rejections.entry(reason.clone()).or_default() += 1;
-                    let rejection = ShockRejectionV1 {
-                        event_id,
-                        recorded_at_ms: now,
-                        reason,
-                        actionable: false,
-                    };
-                    append_jsonl(&rejection_path, &rejection)?;
-                    rejection_rows.push(rejection);
+                attempted.insert(event_id.clone());
+                let result = (|| {
+                    ensure!(now <= cutoff + DEADLINE_MS, "PHASE_DEADLINE_MISSED");
+                    ensure!(
+                        started_ms <= cutoff - INPUT_HISTORY_MS
+                            && observed_from_ms <= cutoff - INPUT_HISTORY_MS
+                            && connected_at <= cutoff - INPUT_HISTORY_MS,
+                        "INPUT_HISTORY_WARMING_UP"
+                    );
+                    let mut observation = evaluate_phase(&candidate, &events, window, phase, now)?;
+                    observation.dynamic_wall = build_dynamic_wall_frame(
+                        wall_snapshots.make_contiguous(),
+                        &events,
+                        cutoff,
+                        observation.entry_price,
+                    );
+                    observation.dynamic_wall_unavailable_reason = observation
+                        .dynamic_wall
+                        .is_none()
+                        .then(|| "NO_CAUSAL_TRAINING_GRADE_WALL_HISTORY".into());
+                    Ok(observation)
+                })();
+                match result {
+                    Ok(row) => {
+                        append_jsonl(&observation_path, &row)?;
+                        observed_ids.insert(row.event_id.clone());
+                        observations.push(row);
+                    }
+                    Err(error) => {
+                        let reason = error.to_string();
+                        *session_rejections.entry(reason.clone()).or_default() += 1;
+                        let rejection = ShockRejectionV1 {
+                            event_id,
+                            recorded_at_ms: now,
+                            reason,
+                            actionable: false,
+                        };
+                        append_jsonl(&rejection_path, &rejection)?;
+                        rejection_rows.push(rejection);
+                    }
                 }
             }
         }
         if let Some(runtime) = failed_retest_runtime.as_mut() {
-            runtime.advance(&events, &mut wall_snapshots, now)?;
+            if accept_new_events {
+                runtime.advance(&events, &mut wall_snapshots, now)?;
+            }
             runtime.settle_due(&events, now)?;
             runtime.write_report()?;
         }
@@ -1340,7 +1355,9 @@ fn main() -> Result<()> {
             &rejection_rows,
             &model_sha,
         )?;
-        let status = if now - observed_from_ms < INPUT_HISTORY_MS {
+        let status = if !accept_new_events {
+            "WAITING_FOR_FULL_GRADE"
+        } else if now - observed_from_ms < INPUT_HISTORY_MS {
             "WARMING_UP"
         } else {
             "COLLECTING"
@@ -1475,6 +1492,32 @@ mod tests {
         assert_eq!(settlement_status(&observed, &settled, &summary), (0, 2));
     }
 
+    #[test]
+    fn only_true_trade_path_interruptions_quarantine_pending_baseline_settlements() {
+        for reason in [
+            "AGGTRADE_TRANSPORT_DISCONTINUITY",
+            "SOURCE_RUN_CHANGED",
+            "TRADE_CONTINUITY_REJECTED",
+        ] {
+            assert!(is_terminal_settlement_rejection(reason));
+        }
+        assert!(!is_terminal_settlement_rejection(
+            "SUPERVISOR_NEW_EVENT_ADMISSION_CLOSED"
+        ));
+
+        let event_ids = ["event-a", "event-b", "event-c"];
+        let settled = BTreeSet::from(["event-a".to_string()]);
+        let mut attempted = BTreeSet::from(["settlement:event-b".to_string()]);
+        let reserved = reserve_pending_baseline_settlements(
+            event_ids.iter().copied(),
+            &settled,
+            &mut attempted,
+        );
+
+        assert_eq!(reserved, ["event-c"]);
+        assert!(attempted.contains("settlement:event-c"));
+    }
+
     fn settlement(checkpoint_id: &str, episode_id: &str) -> FailedRetestSettlementV1 {
         FailedRetestSettlementV1 {
             schema_version: "failed_retest_settlement.v1".into(),
@@ -1534,6 +1577,34 @@ mod tests {
         let stored: trading_research::shock_oos_quality::ShockOosTrainingSelectionV1 =
             atomic_json::read(&root.join("training_selection_v1.json")).unwrap();
         assert_eq!(stored, manifest);
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn validate_only_rejects_an_existing_failed_retest_identity_mismatch() {
+        let root = supervisor_path("failed-retest-identity-validation");
+        fs::create_dir_all(&root).unwrap();
+        let expected = FailedRetestOosIdentityV1 {
+            schema_version: FAILED_RETEST_OOS_PROTOCOL_V6.into(),
+            seed_protocol: FAILED_RETEST_EVENT_SEED_PROTOCOL_V1.into(),
+            episode_protocol: "failed_retest_episode.v1".into(),
+            checkpoint_protocol: "failed_retest_checkpoint.v1".into(),
+            settlement_protocol: "failed_retest_settlement.v1".into(),
+            thresholds_sha256: "a".repeat(64),
+            source_candidate_sha256: "b".repeat(64),
+            build_sha: "new-build".into(),
+            actionable: false,
+        };
+        let mut persisted = expected.clone();
+        persisted.build_sha = "old-build".into();
+        atomic_json::write_pretty(&root.join("identity.json"), &persisted).unwrap();
+
+        let error = validate_existing_failed_retest_identity(&root, &expected).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("FAILED_RETEST_OOS_IDENTITY_CHANGED_USE_NEW_DIRECTORY")
+        );
         fs::remove_dir_all(root).ok();
     }
 
