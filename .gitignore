@@ -10,6 +10,16 @@
 /artifacts/schema_archives/
 /artifacts/slo/
 /artifacts/research_runs/*
+/artifacts/archived_worktrees/crowd-entry-joint-path-v6-20260810/
+/artifacts/crowd_entry/candidates/
+/artifacts/crowd_entry/joint_path_v6.json
+/artifacts/market_history/
+/artifacts/market_tape_v1/
+/artifacts/research_archives/
+/artifacts/research_streams/
+/artifacts/risk_reports/
+/artifacts/storage_archives/
+/artifacts/ten_minute_m0/
 __pycache__/
 *.log
 *.tmp
