@@ -75,9 +75,9 @@ fn shock_oos_launcher_keeps_multilane_cli_alive_while_admission_is_closed() {
     }
     assert!(launcher.contains("start_health_supervisor\nstart_oos"));
     assert_eq!(
-        launcher.matches("stop_process_tree \"$OOS_PID\"").count(),
+        launcher.matches("stop_process_trees_parallel 30").count(),
         1,
-        "OOS may be stopped only by final process-tree cleanup"
+        "OOS may be stopped only by the final shared-deadline cleanup"
     );
     assert!(!launcher.contains("联合OOS停止派生样本"));
     assert!(!launcher.contains("shock_oos_gate_line"));
@@ -98,6 +98,26 @@ fn shock_oos_launcher_keeps_multilane_cli_alive_while_admission_is_closed() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+}
+
+#[test]
+fn shock_oos_launcher_uses_one_parallel_shutdown_deadline() {
+    let launcher = fs::read_to_string("scripts/start_shock_candidate_oos_live.sh").unwrap();
+    let helper = fs::read_to_string("scripts/lib/process_tree.sh").unwrap();
+
+    assert!(
+        helper.contains("stop_process_trees_parallel"),
+        "the shared helper must expose one bounded parallel tree shutdown"
+    );
+    assert!(
+        launcher.contains("stop_process_trees_parallel"),
+        "Shock OOS cleanup must use the shared parallel shutdown"
+    );
+    assert_eq!(
+        launcher.matches("stop_process_tree \"").count(),
+        0,
+        "Shock OOS cleanup must not accumulate per-process grace periods"
+    );
 }
 
 #[test]

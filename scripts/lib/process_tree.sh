@@ -205,3 +205,62 @@ stop_process_tree() {
   done
   wait "$root_pid" 2>/dev/null || true
 }
+
+stop_process_trees_parallel() {
+  local grace_sec="${1:-${PROCESS_STOP_GRACE_SEC:-30}}"
+  local roots="" captured_pids="" tree root_pid pid
+  local attempts attempt remaining last_reported_second="-1"
+  shift || true
+
+  for root_pid in "$@"; do
+    [[ -n "$root_pid" ]] || continue
+    if process_is_running "$root_pid"; then
+      roots="${roots} ${root_pid}"
+      tree="$(process_tree_snapshot "$root_pid")"
+      captured_pids="${captured_pids}"$'\n'"${tree}"
+    fi
+  done
+  [[ -n "$roots" ]] || return 0
+
+  # Keep the complete pre-stop snapshot available to the second-signal force
+  # path, including descendants that may become orphaned during shutdown.
+  FORCE_CLEANUP_PIDS="$captured_pids"
+  printf '[停止] 正在并行排空自有进程 · 最长%ss；再次Ctrl-C立即强制退出\n' "$grace_sec" >&2
+
+  # Every root receives TERM before any waiting starts, so grace periods do
+  # not accumulate across OOS, supervisor, and the market-data owner.
+  for root_pid in $roots; do
+    request_process_stop "$root_pid" TERM
+  done
+
+  attempts="$(awk -v seconds="$grace_sec" 'BEGIN {
+    count = int((seconds / 0.05) + 0.999)
+    if (count < 1) count = 1
+    print count
+  }')"
+  for ((attempt = 0; attempt < attempts; attempt++)); do
+    remaining=0
+    for pid in $captured_pids; do
+      process_is_running "$pid" && remaining=$((remaining + 1))
+    done
+    if ((remaining == 0)); then
+      for root_pid in $roots; do wait "$root_pid" 2>/dev/null || true; done
+      printf '[停止] 所有自有进程已安全退出\n' >&2
+      return 0
+    fi
+    if ((attempt % 20 == 0)) && ((attempt / 20 != last_reported_second)); then
+      last_reported_second=$((attempt / 20))
+      printf '[停止] 排空中 · 剩余进程=%s · %ss/%ss\n' \
+        "$remaining" "$last_reported_second" "$grace_sec" >&2
+    fi
+    sleep 0.05
+  done
+
+  printf '[强制] 并行排空超过%ss，结束剩余进程\n' "$grace_sec" >&2
+  for pid in $captured_pids; do
+    if process_is_running "$pid"; then
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
+  done
+  for root_pid in $roots; do wait "$root_pid" 2>/dev/null || true; done
+}

@@ -44,11 +44,13 @@ LIQUIDITY_STARTED_AT_SEC=0; SUPERVISOR_STARTED_AT_SEC=0; OOS_STARTED_AT_SEC=0
 
 cleanup() {
   local status=$?
+  local cleanup_pids=()
   begin_process_cleanup
-  arm_force_cleanup_on_second_signal "$OOS_PID" "$SUPERVISOR_PID" "${LIQUIDITY_PID:-}" "${GATEWAY_PID:-}"
-  [[ -z "$OOS_PID" ]] || stop_process_tree "$OOS_PID" 5
-  [[ -z "$SUPERVISOR_PID" ]] || stop_process_tree "$SUPERVISOR_PID" 5
-  if ((LIQUIDITY_OWNED == 1)) && [[ -n "$LIQUIDITY_PID" ]]; then stop_process_tree "$LIQUIDITY_PID" 45; fi
+  [[ -z "$OOS_PID" ]] || cleanup_pids+=("$OOS_PID")
+  [[ -z "$SUPERVISOR_PID" ]] || cleanup_pids+=("$SUPERVISOR_PID")
+  if ((LIQUIDITY_OWNED == 1)) && [[ -n "$LIQUIDITY_PID" ]]; then cleanup_pids+=("$LIQUIDITY_PID"); fi
+  arm_force_cleanup_on_second_signal "${cleanup_pids[@]}"
+  stop_process_trees_parallel 30 "${cleanup_pids[@]}"
   binance_rest_gateway_stop_owned
   exit "$status"
 }
