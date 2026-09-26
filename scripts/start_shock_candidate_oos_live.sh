@@ -49,8 +49,10 @@ cleanup() {
   [[ -z "$OOS_PID" ]] || cleanup_pids+=("$OOS_PID")
   [[ -z "$SUPERVISOR_PID" ]] || cleanup_pids+=("$SUPERVISOR_PID")
   if ((LIQUIDITY_OWNED == 1)) && [[ -n "$LIQUIDITY_PID" ]]; then cleanup_pids+=("$LIQUIDITY_PID"); fi
-  arm_force_cleanup_on_second_signal "${cleanup_pids[@]}"
-  stop_process_trees_parallel 30 "${cleanup_pids[@]}"
+  if ((${#cleanup_pids[@]} > 0)); then
+    arm_force_cleanup_on_second_signal "${cleanup_pids[@]}"
+    stop_process_trees_parallel 30 "${cleanup_pids[@]}"
+  fi
   binance_rest_gateway_stop_owned
   exit "$status"
 }

@@ -61,8 +61,11 @@ set +e
 empty_cleanup_output="$(SHOCK_OOS_ARTIFACT="$TEST_DIR/missing-artifact.json" bash "$SCRIPT" 2>&1)"
 empty_cleanup_status=$?
 set -e
-[[ "$empty_cleanup_status" == "78" ]]
-[[ "$empty_cleanup_output" != *"unbound variable"* ]]
+if [[ "$empty_cleanup_status" != "78" || "$empty_cleanup_output" == *"unbound variable"* ]]; then
+  printf 'empty preflight cleanup was not safe (status=%s):\n%s\n' \
+    "$empty_cleanup_status" "$empty_cleanup_output" >&2
+  exit 1
+fi
 
 mkdir -p "$TEST_DIR/bin" "$TEST_DIR/runtime/logs"
 printf '%s\n' artifact >"$TEST_DIR/artifact.json"
@@ -75,7 +78,13 @@ printf '%s\n' \
   'for arg in "$@"; do' \
   '  case "$arg" in' \
   '    */v1/health) printf "{\"protocol\":\"binance-rest-gateway-v2\"}\\n"; exit 0 ;;' \
-  '    */v1/status) printf "{\"cooldown_until_ms\":null}\\n"; exit 0 ;;' \
+  '    */v1/status)' \
+  '      if [[ "${FIXTURE_GATEWAY_COOLDOWN:-0}" == "1" ]]; then' \
+  '        printf "{\"cooldown_until_ms\":9999999999999,\"cooldown_reason\":\"http_418\"}\\n"' \
+  '      else' \
+  '        printf "{\"cooldown_until_ms\":null}\\n"' \
+  '      fi' \
+  '      exit 0 ;;' \
   '    */v1/liquidity/health|*/v2/liquidity/health) printf "{}\\n"; exit 0 ;;' \
   '  esac' \
   'done' \
@@ -96,6 +105,32 @@ printf '%s\n' \
 
 printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$TEST_DIR/bin/fake-liquidity"
 chmod +x "$TEST_DIR/bin/curl" "$TEST_DIR/bin/fake-oos" "$TEST_DIR/bin/fake-supervisor" "$TEST_DIR/bin/fake-liquidity"
+
+set +e
+cooldown_cleanup_output="$(
+  PATH="$TEST_DIR/bin:$PATH" \
+  FIXTURE_GATEWAY_COOLDOWN=1 \
+  FIXTURE_DIR="$TEST_DIR" \
+  TRADING_RUNTIME_ROOT="$TEST_DIR/runtime" \
+  SHOCK_OOS_ARTIFACT="$TEST_DIR/artifact.json" \
+  FAILED_RETEST_THRESHOLDS="$TEST_DIR/thresholds.json" \
+  FAILED_RETEST_HISTORY_REPORT="$TEST_DIR/history-report.json" \
+  CONFIG_PATH="$TEST_DIR/config.yaml" \
+  BINANCE_REST_GATEWAY_BIND="127.0.0.1:19877" \
+  SHOCK_OOS_LIQUIDITY_BINARY="$TEST_DIR/bin/fake-liquidity" \
+  SHOCK_OOS_BINARY="$TEST_DIR/bin/fake-oos" \
+  SHOCK_OOS_SUPERVISOR_BINARY="$TEST_DIR/bin/fake-supervisor" \
+  bash "$SCRIPT" 2>&1
+)"
+cooldown_cleanup_status=$?
+set -e
+if [[ "$cooldown_cleanup_status" != "75" \
+  || "$cooldown_cleanup_output" != *"Binance REST cooling_down"* \
+  || "$cooldown_cleanup_output" == *"unbound variable"* ]]; then
+  printf 'REST cooldown cleanup was not safe (status=%s):\n%s\n' \
+    "$cooldown_cleanup_status" "$cooldown_cleanup_output" >&2
+  exit 1
+fi
 
 python3 - "$SCRIPT" "$TEST_DIR" <<'PY'
 import os
