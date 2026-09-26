@@ -91,9 +91,48 @@ if ! "$OOS_BINARY" "${OOS_ARGS[@]}" --validate-only; then
   exit 78
 fi
 
+wait_for_binance_rest_gateway() {
+  local gateway_status=0 deadline_sec now_sec remaining initial_remaining="" waited="0"
+  while true; do
+    gateway_status=0
+    binance_rest_gateway_ensure "$CONFIG_PATH" "$STARTUP_TIMEOUT_SEC" || gateway_status=$?
+    if [[ "$gateway_status" == "0" ]]; then
+      if [[ "$waited" == "1" ]]; then
+        [[ ! -t 2 ]] || printf '\r\033[2K' >&2
+        printf '[恢复] Binance REST冷却结束，继续启动行情采集\n' >&2
+      fi
+      return 0
+    fi
+    [[ "$gateway_status" == "75" ]] || return "$gateway_status"
+    [[ "$BINANCE_REST_GATEWAY_COOLDOWN_UNTIL_MS" =~ ^[0-9]+$ ]] || {
+      printf '[失败] Binance REST冷却状态缺少有效截止时间\n' >&2
+      return 1
+    }
+
+    waited="1"
+    deadline_sec=$(((BINANCE_REST_GATEWAY_COOLDOWN_UNTIL_MS + 999) / 1000))
+    initial_remaining=""
+    while true; do
+      now_sec="$(date +%s)"
+      remaining=$((deadline_sec - now_sec))
+      ((remaining > 0)) || break
+      if [[ -t 2 ]]; then
+        printf '\r\033[2K[等待] Binance REST冷却中 · 剩余%ss · 冷却结束后自动启动' "$remaining" >&2
+      elif [[ -z "$initial_remaining" || $((remaining % 60)) == 0 ]]; then
+        printf '[等待] Binance REST冷却中 · 剩余%ss · 冷却结束后自动启动\n' "$remaining" >&2
+      fi
+      [[ -n "$initial_remaining" ]] || initial_remaining="$remaining"
+      interruptible_sleep 1
+    done
+    [[ ! -t 2 ]] || printf '\r\033[2K' >&2
+  done
+}
+
 BINANCE_REST_GATEWAY_BINARY="$GATEWAY_BINARY"
 BINANCE_REST_GATEWAY_BIND="$GATEWAY_BIND"
-binance_rest_gateway_ensure "$CONFIG_PATH" "$STARTUP_TIMEOUT_SEC"
+gateway_status=0
+wait_for_binance_rest_gateway || gateway_status=$?
+[[ "$gateway_status" == "0" ]] || exit "$gateway_status"
 GATEWAY_PID="$BINANCE_REST_GATEWAY_PID"; GATEWAY_OWNED="$BINANCE_REST_GATEWAY_OWNED"
 SNAPSHOT_URL="http://${BIND_ADDR}/v1/liquidity/snapshot"
 

@@ -7,6 +7,8 @@ BINANCE_REST_GATEWAY_PID="${BINANCE_REST_GATEWAY_PID:-}"
 BINANCE_REST_GATEWAY_OWNED="${BINANCE_REST_GATEWAY_OWNED:-0}"
 BINANCE_REST_GATEWAY_START_LOCK_OWNED=0
 BINANCE_REST_GATEWAY_EXPECTED_PROTOCOL="binance-rest-gateway-v2"
+BINANCE_REST_GATEWAY_COOLDOWN_UNTIL_MS=""
+BINANCE_REST_GATEWAY_COOLDOWN_REASON=""
 
 binance_rest_gateway_defaults() {
   local runtime_root="${TRADING_RUNTIME_ROOT:-/Users/dongqing/trading_system}"
@@ -128,6 +130,8 @@ PY
 
 binance_rest_gateway_require_ready_state() {
   local status state
+  BINANCE_REST_GATEWAY_COOLDOWN_UNTIL_MS=""
+  BINANCE_REST_GATEWAY_COOLDOWN_REASON=""
   status="$(curl --silent --show-error --fail --max-time 3 "${BINANCE_REST_GATEWAY_URL}/v1/status" 2>/dev/null)" || {
     printf '[失败] Binance REST gateway status unavailable at %s\n' "$BINANCE_REST_GATEWAY_URL" >&2
     return 1
@@ -145,6 +149,8 @@ else:
 ' <<<"$status")" || return 1
   if [[ "$state" == cooling_down\|* ]]; then
     IFS='|' read -r _ deadline stamp reason <<<"$state"
+    BINANCE_REST_GATEWAY_COOLDOWN_UNTIL_MS="$deadline"
+    BINANCE_REST_GATEWAY_COOLDOWN_REASON="$reason"
     printf '[冷却] Binance REST cooling_down · reason=%s · cooldown_until_ms=%s · UTC=%s\n' \
       "$reason" "$deadline" "$stamp" >&2
     return 75
