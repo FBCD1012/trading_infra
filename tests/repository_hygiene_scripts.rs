@@ -39,6 +39,10 @@ fn bounded_log_helper() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/lib/bounded_log.sh")
 }
 
+fn duplicate_audit_script() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/audit_artifact_duplicates.sh")
+}
+
 fn run_rotation(path: &Path, max_bytes: &str, retention: &str) -> Output {
     Command::new("bash")
         .args([
@@ -154,4 +158,113 @@ fn joint_launcher_rotates_only_before_starting_owned_liquidity() {
     let rotation = function.find("rotate_bounded_log").unwrap();
     let launch = function.find("liquidity-serve").unwrap();
     assert!(reuse < rotation && rotation < launch);
+}
+
+fn run_duplicate_audit(root: &Path, output: &Path, include_active: bool) -> Output {
+    let mut command = Command::new("bash");
+    command
+        .arg(duplicate_audit_script())
+        .args(["--root", root.to_str().unwrap()])
+        .args(["--output", output.to_str().unwrap()])
+        .args(["--min-bytes", "4"]);
+    if include_active {
+        command.arg("--include-active");
+    }
+    command.output().expect("run duplicate audit")
+}
+
+#[test]
+fn duplicate_audit_hashes_contents_orders_rows_and_excludes_active_roots() {
+    let root = TestDir::new("duplicate-audit");
+    let artifacts = root.path().join("artifacts with spaces");
+    for directory in [
+        "a",
+        "b",
+        "c",
+        "different",
+        "small",
+        "market_tape_v1",
+        "runtime_resets",
+        "archived_worktrees",
+        "data_quality",
+    ] {
+        fs::create_dir_all(artifacts.join(directory)).unwrap();
+    }
+
+    let payload = b"identical research payload";
+    let canonical = artifacts.join("a/source.bin");
+    let duplicate_one = artifacts.join("b/duplicate one.bin");
+    let duplicate_two = artifacts.join("c/duplicate two.bin");
+    fs::write(&canonical, payload).unwrap();
+    fs::write(&duplicate_one, payload).unwrap();
+    fs::write(&duplicate_two, payload).unwrap();
+    fs::write(
+        artifacts.join("different/same-size.bin"),
+        vec![b'x'; payload.len()],
+    )
+    .unwrap();
+    fs::write(artifacts.join("small/ignored.bin"), b"abc").unwrap();
+    for path in [
+        "market_tape_v1/active.bin",
+        "runtime_resets/recovery.bin",
+        "archived_worktrees/snapshot.bin",
+        "data_quality/prior.bin",
+    ] {
+        fs::write(artifacts.join(path), payload).unwrap();
+    }
+
+    let before = [
+        fs::read(&canonical).unwrap(),
+        fs::read(&duplicate_one).unwrap(),
+        fs::read(&duplicate_two).unwrap(),
+    ];
+    let report = artifacts.join("data_quality/duplicates.tsv");
+    let first = run_duplicate_audit(&artifacts, &report, false);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let first_bytes = fs::read(&report).unwrap();
+    let first_text = String::from_utf8(first_bytes.clone()).unwrap();
+    let rows = first_text.lines().collect::<Vec<_>>();
+    assert_eq!(
+        rows[0],
+        "sha256\tsize_bytes\tcanonical_path\tduplicate_path\treclaimable_bytes"
+    );
+    assert_eq!(rows.len(), 3);
+    assert!(rows[1].contains(canonical.to_str().unwrap()));
+    assert!(rows[1].contains(duplicate_one.to_str().unwrap()));
+    assert!(rows[2].contains(canonical.to_str().unwrap()));
+    assert!(rows[2].contains(duplicate_two.to_str().unwrap()));
+    assert!(!first_text.contains("same-size.bin"));
+    assert!(!first_text.contains("market_tape_v1"));
+    assert!(!first_text.contains("runtime_resets"));
+    assert!(!first_text.contains("archived_worktrees"));
+    assert!(!first_text.contains("prior.bin"));
+
+    let second = run_duplicate_audit(&artifacts, &report, false);
+    assert!(second.status.success());
+    assert_eq!(fs::read(&report).unwrap(), first_bytes);
+    assert_eq!(
+        [
+            fs::read(&canonical).unwrap(),
+            fs::read(&duplicate_one).unwrap(),
+            fs::read(&duplicate_two).unwrap(),
+        ],
+        before
+    );
+
+    let included_report = artifacts.join("data_quality/duplicates-with-active.tsv");
+    let included = run_duplicate_audit(&artifacts, &included_report, true);
+    assert!(
+        included.status.success(),
+        "{}",
+        String::from_utf8_lossy(&included.stderr)
+    );
+    let included_text = fs::read_to_string(included_report).unwrap();
+    assert!(included_text.contains("market_tape_v1/active.bin"));
+    assert!(included_text.contains("runtime_resets/recovery.bin"));
+    assert!(included_text.contains("archived_worktrees/snapshot.bin"));
+    assert!(included_text.contains("data_quality/prior.bin"));
 }
