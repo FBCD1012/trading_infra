@@ -10,4 +10,3 @@ Archived plans are audit evidence, not current operating instructions. Current b
 4. active plans that remain under `docs/plans/`.
 
 Do not edit an archived plan to describe newer behavior. Add a new dated plan and link back to the historical document when lineage matters.
-

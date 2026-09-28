@@ -60,4 +60,3 @@ After code verification:
 - `bash -n` validates changed shell files.
 - `cargo test --workspace` verifies no runtime, research, CLI, or protocol behavior changed.
 - Post-cleanup checks confirm the worktree/branch state, duplicate manifest, available disk space, and absence of modified active data files.
-

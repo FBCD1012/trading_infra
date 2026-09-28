@@ -13,4 +13,3 @@ The retained history covers:
 - liquidity-attribution concurrency and Open Interest cooldown handling.
 
 These files intentionally retain their original assumptions and terminology. Later source, tests, architecture documents, and operations documents take precedence.
-

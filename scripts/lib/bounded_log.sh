@@ -67,4 +67,3 @@ rotate_bounded_log() (
   mv "$temporary" "${path}.1.gz" || return 74
   rm -f "$staged"
 )
-
