@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT_DIR/scripts/lib/process_tree.sh"
 source "$ROOT_DIR/scripts/lib/single_instance.sh"
+source "$ROOT_DIR/scripts/lib/bounded_log.sh"
 
 RUNTIME_ROOT="${TRADING_RUNTIME_ROOT:-/Users/dongqing/trading_system}"
 CONFIG="${JOINT_LIVE_CONFIG:-$ROOT_DIR/config.yaml}"
@@ -23,6 +24,8 @@ STARTUP_TIMEOUT_SEC="${JOINT_LIVE_STARTUP_TIMEOUT_SEC:-180}"
 FRESHNESS_SEC="${JOINT_LIVE_FRESHNESS_SEC:-60}"
 HEALTH_FAILURE_LIMIT="${JOINT_LIVE_HEALTH_FAILURE_LIMIT:-3}"
 MAX_RESTARTS="${JOINT_LIVE_MAX_RESTARTS:-2}"
+LIQUIDITY_TEXT_LOG_MAX_BYTES="${LIQUIDITY_TEXT_LOG_MAX_BYTES:-134217728}"
+LIQUIDITY_TEXT_LOG_RETENTION="${LIQUIDITY_TEXT_LOG_RETENTION:-4}"
 VALIDATE_ONLY="0"
 
 LIQUIDITY_PID=""; LIQUIDITY_OWNED="0"
@@ -156,13 +159,21 @@ wait_for_fresh_file() {
 }
 
 start_liquidity() {
+  local liquidity_log="$RUNTIME_ROOT/logs/ten_minute_joint_live_liquidity.log"
   if health_ready; then
     printf '[复用] Liquidity · %s\n' "$HEALTH_URL"
     return
   fi
+  if ! rotate_bounded_log \
+    "$liquidity_log" \
+    "$LIQUIDITY_TEXT_LOG_MAX_BYTES" \
+    "$LIQUIDITY_TEXT_LOG_RETENTION"; then
+    printf '[失败] 旧Liquidity文本日志轮转失败 · %s\n' "$liquidity_log" >&2
+    return 1
+  fi
   TRADING_RUNTIME_ROOT="$RUNTIME_ROOT" "$RUNTIME_BINARY" liquidity-serve \
     --config "$CONFIG" --bind "$BIND" --interval-ms 500 \
-    >"$RUNTIME_ROOT/logs/ten_minute_joint_live_liquidity.log" 2>&1 &
+    >"$liquidity_log" 2>&1 &
   LIQUIDITY_PID=$!; LIQUIDITY_OWNED="1"
   local waited=0
   while ! health_ready; do
