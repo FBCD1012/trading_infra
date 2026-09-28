@@ -246,3 +246,20 @@ git add docs/plans/2026-09-28-repository-redundancy-hygiene.md
 git commit -m "docs: record redundancy hygiene verification"
 ```
 
+## Execution record
+
+- Verification completed on 2026-09-28: focused script and architecture tests,
+  formatting, all-target workspace checking, and the complete workspace test suite
+  exited successfully.
+- The exact-content artifact audit found 7 duplicate paths representing
+  1,023,697,025 reclaimable bytes. The audit remained read-only; no research
+  artifact was removed.
+- `codex/shock-quality-view-v1` was re-checked as clean, fully merged, and unused
+  by live processes before its worktree and local branch were removed.
+- Main-checkout build-cache cleanup was deliberately deferred because active
+  market-data and OOS processes were executing binaries from
+  `/Users/dongqing/trading_system/target/release`. Those processes were not
+  stopped or modified.
+- The completed isolation worktree had no live process ownership, so its
+  rebuildable Rust cache was cleaned after verification (`cargo clean` reported
+  11.4 GiB removed).
