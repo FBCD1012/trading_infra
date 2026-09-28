@@ -484,7 +484,9 @@ pub async fn watch(
     let wall_v2_event_tx_driver = wall_v2_event_tx.clone();
     let storage_maintenance_driver = storage_maintenance.clone();
     let depth_tape_recorder = DepthTapeRecorder::start(policy.tape_recorder.clone());
-    let (behavior_tx, behavior_rx) = watch::channel(None);
+    let (behavior_tx, behavior_rx) = watch::channel(
+        trading_core::liquidity_microstructure::DepthBehaviorPublicationV1::default(),
+    );
     let (delta_compute_ready_tx, mut delta_compute_ready_rx) = mpsc::channel::<()>(1);
     let delta_compute = crate::liquidity_depth_analysis::start_delta_compute_pool(move || {
         let _ = delta_compute_ready_tx.try_send(());
@@ -621,11 +623,19 @@ pub async fn watch(
             ]) {
                 *high = (*high).max(queued);
             }
-            state.latest_depth_behavior = if analysis_validity_driver.is_current() {
-                behavior_rx.borrow().clone()
+            let behavior_publication = behavior_rx.borrow().clone();
+            if analysis_validity_driver.is_current() {
+                state.latest_depth_behavior = behavior_publication.snapshot;
+                state.depth_behavior_health = behavior_publication.health;
             } else {
-                None
-            };
+                state.latest_depth_behavior = None;
+                state.depth_behavior_health = behavior_publication.health;
+                state.depth_behavior_health.status =
+                    trading_core::liquidity_microstructure::DepthBehaviorAvailabilityV1::Degraded;
+                state.depth_behavior_health.ready = false;
+                state.depth_behavior_health.last_rejection_reason =
+                    Some("ANALYSIS_GENERATION_INVALID".to_string());
+            }
             tokio::select! {
                 changed = shutdown_rx.changed() => {
                     if changed.is_err() || *shutdown_rx.borrow() {

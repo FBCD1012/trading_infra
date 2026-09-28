@@ -227,6 +227,7 @@ fn snapshot(map: LiquidityMap, high_signal: Option<HighSignalSnapshot>) -> Liqui
         book_ticker: None,
         recent_agg_trades: Vec::new(),
         depth_behavior: None,
+        depth_behavior_health: Default::default(),
         open_interest: crate::open_interest::OpenInterestSnapshotV1::default(),
         ten_minute_pricing: None,
     }
@@ -308,6 +309,10 @@ fn api_snapshot_accepts_recorded_v1_payload_without_open_interest() {
         .as_object_mut()
         .expect("snapshot object")
         .remove("depth_behavior");
+    value["snapshot"]
+        .as_object_mut()
+        .expect("snapshot object")
+        .remove("depth_behavior_health");
 
     let restored: crate::liquidity::service::LiquidityApiSnapshotV1 =
         serde_json::from_value(value).expect("legacy v1 snapshot remains readable");
@@ -317,6 +322,10 @@ fn api_snapshot_accepts_recorded_v1_payload_without_open_interest() {
         crate::open_interest::OpenInterestSnapshotV1::default()
     );
     assert_eq!(restored.snapshot.depth_behavior, None);
+    assert_eq!(
+        restored.snapshot.depth_behavior_health,
+        trading_core::liquidity_microstructure::DepthBehaviorHealthV1::default()
+    );
 }
 
 #[test]

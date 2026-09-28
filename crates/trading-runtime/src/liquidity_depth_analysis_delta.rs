@@ -6,6 +6,9 @@ use crate::{
     liquidity_depth_delta::build_depth_delta_tape_rows_exchange_time_slice,
 };
 use std::collections::VecDeque;
+use trading_core::liquidity_microstructure::{
+    DepthBehaviorAvailabilityV1, DepthBehaviorPublicationV1, DepthBehaviorSnapshotV1,
+};
 use trading_infra::observability::compute::{
     ComputeIntervalMeasurement, ComputeIntervalTimer, DiagnosticStage,
 };
@@ -124,26 +127,93 @@ pub(crate) struct DeltaAttributionState {
     valid_from_ms: Option<i64>,
     invalid_through_ms: Option<i64>,
     behavior_invalidated: bool,
+    health: trading_core::liquidity_microstructure::DepthBehaviorHealthV1,
     pub last_generation: Option<Generation>,
 }
 
+impl DeltaAttributionState {
+    fn mark_primary_gap(&mut self, at: i64) {
+        self.invalid_through_ms = Some(self.invalid_through_ms.unwrap_or(i64::MIN).max(at));
+    }
+
+    fn interval_crosses_gap(&self, exchange_start_ms: Option<i64>) -> bool {
+        exchange_start_ms
+            .zip(self.invalid_through_ms)
+            .is_some_and(|(start, boundary)| start < boundary)
+    }
+
+    fn record_invalidation(&mut self, reason: &str, at: i64) {
+        self.mark_primary_gap(at);
+        self.health.status = DepthBehaviorAvailabilityV1::Degraded;
+        self.health.ready = false;
+        self.health.last_rejection_reason = Some(reason.to_string());
+        self.health.invalid_through_ms = self.invalid_through_ms;
+        self.health.last_rejected_at_ms = Some(at);
+    }
+
+    fn record_rejection(&mut self, reason: &str, at: i64, primary_gap: bool) {
+        if primary_gap {
+            self.mark_primary_gap(at);
+        }
+        self.health.status = DepthBehaviorAvailabilityV1::Degraded;
+        self.health.ready = false;
+        self.health.rejected_intervals = self.health.rejected_intervals.saturating_add(1);
+        self.health.consecutive_rejections = self.health.consecutive_rejections.saturating_add(1);
+        self.health.last_rejection_reason = Some(reason.to_string());
+        self.health.invalid_through_ms = self.invalid_through_ms;
+        self.health.last_rejected_at_ms = Some(at);
+    }
+
+    fn record_accepted(&mut self, at: i64, snapshot_ready: bool) {
+        self.health.status = if snapshot_ready {
+            DepthBehaviorAvailabilityV1::Healthy
+        } else {
+            DepthBehaviorAvailabilityV1::WarmingUp
+        };
+        self.health.ready = snapshot_ready;
+        self.health.accepted_intervals = self.health.accepted_intervals.saturating_add(1);
+        self.health.consecutive_rejections = 0;
+        self.health.invalid_through_ms = self.invalid_through_ms;
+        self.health.last_accepted_at_ms = Some(at);
+    }
+}
+
 impl DepthAnalysisState {
-    pub(super) fn invalidate_behavior(&mut self, at: i64) {
+    fn behavior_publication(&mut self) -> DepthBehaviorPublicationV1 {
+        self.delta.health.pending_intervals = self
+            .delta
+            .pending
+            .len()
+            .saturating_add(self.delta_compute.in_flight());
+        self.state.depth_behavior_health = self.delta.health.clone();
+        DepthBehaviorPublicationV1 {
+            snapshot: self.state.latest_depth_behavior.clone(),
+            health: self.state.depth_behavior_health.clone(),
+        }
+    }
+
+    fn publish_behavior(&mut self, generation: &Generation) {
+        let publication = self.behavior_publication();
+        generation.admit(|| {
+            self.behavior_tx.send_replace(publication);
+        });
+    }
+
+    pub(super) fn invalidate_behavior(&mut self, at: i64, reason: &str) {
         self.state.latest_depth_behavior = None;
         self.state.depth_behavior_windows =
             trading_core::liquidity_microstructure::DepthBehaviorWindowAccumulator::new(
                 self.policy.state.depth_behavior_window_secs.clone(),
             );
         self.delta.valid_from_ms = None;
-        self.delta.invalid_through_ms =
-            Some(self.delta.invalid_through_ms.unwrap_or(i64::MIN).max(at));
+        self.delta.record_invalidation(reason, at);
         // Pending earlier intervals cannot rebuild windows before this gap.
         self.delta.pending.clear();
         self.delta.behavior_invalidated = true;
     }
     pub(super) fn update_trade_connection(&mut self, connection: Option<i64>, at: i64) {
         if self.delta.coverage.connection(connection) {
-            self.invalidate_behavior(at);
+            self.invalidate_behavior(at, "AGG_TRADE_CONNECTION_CHANGED");
             self.delta.pending.clear();
             if let Some(engine) = self.state.wall_v2.as_mut() {
                 engine.reset_after_reconnect(at);
@@ -188,23 +258,46 @@ impl DepthAnalysisState {
             .transaction_time_ms
             .or(input.metadata.exchange_event_time_ms)
             .unwrap_or_else(|| input.since.timestamp_millis());
-        self.invalidate_behavior(exchange_interval_end_ms);
-        generation.admit(|| {
-            self.behavior_tx.send_replace(None);
-        });
+        self.delta
+            .record_rejection(reason, exchange_interval_end_ms, false);
+        self.publish_behavior(generation);
+    }
+
+    pub(super) fn invalidate_and_reject_delta(
+        &mut self,
+        input: &DepthAnalysisInput,
+        generation: &Generation,
+        reason: &str,
+    ) {
+        let exchange_interval_end_ms = input
+            .metadata
+            .transaction_time_ms
+            .or(input.metadata.exchange_event_time_ms)
+            .unwrap_or_else(|| input.since.timestamp_millis());
+        self.invalidate_behavior(exchange_interval_end_ms, reason);
+        self.delta
+            .record_rejection(reason, exchange_interval_end_ms, false);
+        self.observers
+            .depth_delta()
+            .begin(
+                ComputeOperation::new("liquidity.depth_delta")
+                    .with_symbol(&self.policy.driver.futures_pair)
+                    .with_event_id(&input.metadata.observation_id),
+            )
+            .reject(
+                reason,
+                "no cancellation or behavior inferred without consumed trade coverage",
+            );
+        self.publish_behavior(generation);
     }
     pub(super) fn enqueue_delta(&mut self, input: DepthAnalysisInput, generation: &Generation) {
-        if self
-            .delta
-            .invalid_through_ms
-            .is_some_and(|boundary| input.since.timestamp_millis() < boundary)
-        {
+        if self.delta.interval_crosses_gap(input.execution_since_ms) {
             self.reject_delta(&input, generation, "BEHAVIOR_INTERVAL_CROSSES_GAP");
             return;
         }
         if self.delta.pending.len() >= 64 {
             if let Some((old, epoch)) = self.delta.pending.pop_front() {
-                self.reject_delta(&old, &epoch, "TRADE_ATTRIBUTION_QUEUE_FULL");
+                self.invalidate_and_reject_delta(&old, &epoch, "TRADE_ATTRIBUTION_QUEUE_FULL");
             }
         }
         self.delta.pending.push_back((input, generation.clone()));
@@ -214,9 +307,7 @@ impl DepthAnalysisState {
         self.delta.last_generation = Some(generation.clone());
         self.commit_ready_delta_results(generation);
         if self.delta.behavior_invalidated {
-            generation.admit(|| {
-                self.behavior_tx.send_replace(None);
-            });
+            self.publish_behavior(generation);
             self.delta.behavior_invalidated = false;
         }
         while let Some((input, _)) = self.delta.pending.front() {
@@ -242,7 +333,7 @@ impl DepthAnalysisState {
             }
             let (input, epoch) = self.delta.pending.pop_front().expect("front exists");
             if !covered {
-                self.reject_delta(
+                self.invalidate_and_reject_delta(
                     &input,
                     &epoch,
                     if missing_start {
@@ -289,7 +380,11 @@ impl DepthAnalysisState {
                     break;
                 }
                 Err(SubmitError::Closed { input }) => {
-                    self.reject_delta(&input.input, &epoch, "DELTA_COMPUTE_POOL_CLOSED");
+                    self.invalidate_and_reject_delta(
+                        &input.input,
+                        &epoch,
+                        "DELTA_COMPUTE_POOL_CLOSED",
+                    );
                     break;
                 }
             }
@@ -348,10 +443,16 @@ impl DepthAnalysisState {
             let reorder_wait_us = completion.reorder_wait_us();
             match completion.output {
                 Ok(output)
-                    if self.delta.invalid_through_ms.is_some_and(|boundary| {
-                        output.input.since.timestamp_millis() < boundary
-                    }) =>
+                    if self
+                        .delta
+                        .interval_crosses_gap(output.input.execution_since_ms) =>
                 {
+                    let rejected_at_ms = output
+                        .input
+                        .metadata
+                        .transaction_time_ms
+                        .or(output.input.metadata.exchange_event_time_ms)
+                        .unwrap_or(output.input.metadata.received_time_ms);
                     self.observers
                         .depth_delta()
                         .begin(
@@ -378,6 +479,12 @@ impl DepthAnalysisState {
                                 thread_cpu_us,
                             },
                         );
+                    self.delta.record_rejection(
+                        "BEHAVIOR_INTERVAL_CROSSES_GAP",
+                        rejected_at_ms,
+                        false,
+                    );
+                    self.publish_behavior(generation);
                 }
                 Ok(output) => self.complete_delta(
                     output,
@@ -470,6 +577,17 @@ impl DepthAnalysisState {
             self.state.latest_depth_behavior = Some(DepthBehaviorSnapshotV1::from_window(latest));
         }
         let behavior = self.state.latest_depth_behavior.clone();
+        let accepted_at = input
+            .metadata
+            .transaction_time_ms
+            .or(input.metadata.exchange_event_time_ms)
+            .unwrap_or(input.metadata.received_time_ms);
+        self.delta.record_accepted(accepted_at, behavior.is_some());
+        self.state.depth_behavior_health = self.delta.health.clone();
+        let publication = DepthBehaviorPublicationV1 {
+            snapshot: behavior.clone(),
+            health: self.state.depth_behavior_health.clone(),
+        };
         let behavior_windows = behavior_timer.finish();
         drop(behavior_stage);
         let (mut recorder_enqueue, mut behavior_publish) = (None, None);
@@ -483,7 +601,7 @@ impl DepthAnalysisState {
             }
             let publish_timer = ComputeIntervalTimer::start();
             let _publish = DiagnosticStage::start("delta.behavior_publish", None);
-            self.behavior_tx.send_replace(behavior);
+            self.behavior_tx.send_replace(publication);
             behavior_publish = Some(publish_timer.finish());
         });
         let commit = total_timer.finish();
@@ -535,5 +653,60 @@ impl DepthAnalysisState {
                 total,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod gap_boundary_tests {
+    use super::DeltaAttributionState;
+    use trading_core::liquidity_microstructure::DepthBehaviorAvailabilityV1;
+
+    #[test]
+    fn overlapping_interval_does_not_advance_primary_gap_boundary() {
+        let mut state = DeltaAttributionState::default();
+        state.mark_primary_gap(200);
+
+        assert!(state.interval_crosses_gap(Some(150)));
+        assert_eq!(state.invalid_through_ms, Some(200));
+        assert!(!state.interval_crosses_gap(Some(200)));
+        assert_eq!(state.invalid_through_ms, Some(200));
+    }
+
+    #[test]
+    fn gap_comparison_requires_exchange_interval_start() {
+        let mut state = DeltaAttributionState::default();
+        state.mark_primary_gap(200);
+
+        assert!(state.interval_crosses_gap(Some(199)));
+        assert!(!state.interval_crosses_gap(Some(250)));
+        assert!(!state.interval_crosses_gap(None));
+    }
+
+    #[test]
+    fn behavior_health_degrades_on_rejection_and_recovers_after_ready_snapshot() {
+        let mut state = DeltaAttributionState::default();
+        assert_eq!(state.health.status, DepthBehaviorAvailabilityV1::WarmingUp);
+
+        state.record_rejection("TRADE_FRONTIER_TIMEOUT", 200, true);
+        assert_eq!(state.health.status, DepthBehaviorAvailabilityV1::Degraded);
+        assert!(!state.health.ready);
+        assert_eq!(state.health.rejected_intervals, 1);
+        assert_eq!(state.health.consecutive_rejections, 1);
+        assert_eq!(
+            state.health.last_rejection_reason.as_deref(),
+            Some("TRADE_FRONTIER_TIMEOUT")
+        );
+        assert_eq!(state.health.invalid_through_ms, Some(200));
+
+        state.record_accepted(250, false);
+        assert_eq!(state.health.status, DepthBehaviorAvailabilityV1::WarmingUp);
+        assert!(!state.health.ready);
+        assert_eq!(state.health.accepted_intervals, 1);
+        assert_eq!(state.health.consecutive_rejections, 0);
+
+        state.record_accepted(300, true);
+        assert_eq!(state.health.status, DepthBehaviorAvailabilityV1::Healthy);
+        assert!(state.health.ready);
+        assert_eq!(state.health.accepted_intervals, 2);
     }
 }

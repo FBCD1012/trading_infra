@@ -80,6 +80,7 @@ mod tests {
             book_ticker: None,
             recent_agg_trades: Vec::new(),
             depth_behavior: None,
+            depth_behavior_health: Default::default(),
             open_interest: crate::open_interest::OpenInterestSnapshotV1::default(),
             ten_minute_pricing: None,
         }
@@ -219,6 +220,7 @@ mod tests {
             "kline_seed_in_flight",
             "kline_seed_last_success_at",
             "kline_seed_last_error",
+            "depth_behavior_health",
         ] {
             assert!(
                 health_json.get(field).is_some(),
@@ -231,6 +233,11 @@ mod tests {
         assert!(!health.high_confidence_ready);
         assert!(health.missing_feeds.contains(&"book_ticker".to_string()));
         assert_eq!(health.max_orderbook_age_ms, Some(1000));
+        assert_eq!(
+            health.depth_behavior_health.status,
+            trading_core::liquidity_microstructure::DepthBehaviorAvailabilityV1::WarmingUp
+        );
+        assert!(!health.depth_behavior_health.ready);
         assert_eq!(health.max_total_latency_ms, None);
         assert_eq!(health.last_depth_age_ms, None);
         assert_eq!(health.last_agg_trade_age_ms, None);

@@ -12,7 +12,9 @@ use crate::{
 use chrono::{DateTime, Utc};
 use std::sync::Arc;
 use tokio::sync::watch;
-use trading_core::liquidity_microstructure::{DepthBehaviorSnapshotV1, DepthDeltaTapeMetadata};
+#[cfg(test)]
+use trading_core::liquidity_microstructure::DepthBehaviorSnapshotV1;
+use trading_core::liquidity_microstructure::{DepthBehaviorPublicationV1, DepthDeltaTapeMetadata};
 use trading_infra::{
     binance_ws::BookTickerEvent,
     depth_tape_recorder::DepthTapeRecorder,
@@ -63,7 +65,7 @@ pub(crate) struct DepthAnalysisState {
     pub maintenance: StorageMaintenance,
     pub observers: LiquidityComputeObservers,
     pub publisher: WallPublicationWorker,
-    pub behavior_tx: watch::Sender<Option<DepthBehaviorSnapshotV1>>,
+    pub behavior_tx: watch::Sender<DepthBehaviorPublicationV1>,
 }
 
 impl DepthAnalysisState {
@@ -80,6 +82,8 @@ impl DepthAnalysisState {
                 self.policy.state.depth_behavior_window_secs.clone(),
             );
         self.state.latest_depth_behavior = None;
+        self.state.depth_behavior_health = Default::default();
+        self.behavior_tx.send_replace(Default::default());
         self.publisher.reset();
     }
 
@@ -92,7 +96,7 @@ impl DepthAnalysisState {
             return;
         }
         if live && self.delta.coverage.observe(&sample) {
-            self.invalidate_behavior(sample.ts.timestamp_millis());
+            self.invalidate_behavior(sample.ts.timestamp_millis(), "AGG_TRADE_ID_GAP");
             if let Some(engine) = self.state.wall_v2.as_mut() {
                 engine.reset_after_reconnect(sample.local_received_at.timestamp_millis());
                 if let Some(id) = sample.aggregate_trade_id {
@@ -338,7 +342,7 @@ impl DepthAnalysisState {
         );
         drop(output_stage);
         if !fresh || !input.trade_stream_healthy {
-            self.reject_delta(
+            self.invalidate_and_reject_delta(
                 &input,
                 generation,
                 if fresh {
@@ -349,7 +353,7 @@ impl DepthAnalysisState {
             );
         } else {
             if !input.receipt_interval_complete {
-                self.invalidate_behavior(exchange_interval_end_ms);
+                self.invalidate_behavior(exchange_interval_end_ms, "RECEIPT_INTERVAL_INCOMPLETE");
             }
             self.enqueue_delta(input, generation);
         }

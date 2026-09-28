@@ -422,7 +422,9 @@ fn fixture() -> Fixture {
         .to_api_snapshot("BTCUSDT", "test", "hash", false, 0);
     let (snapshot_tx, snapshot_rx) = watch::channel(previous.clone());
     let (event_tx, _) = broadcast::channel(256);
-    let (behavior_tx, _) = watch::channel(None);
+    let (behavior_tx, _) = watch::channel(
+        trading_core::liquidity_microstructure::DepthBehaviorPublicationV1::default(),
+    );
     let (delta_ready_tx, delta_ready_rx) = mpsc::channel();
     let (maintenance, maintenance_task) = StorageMaintenance::start(64);
     let depth_recorder = DepthTapeRecorder::start(DepthTapeRecorderConfig {

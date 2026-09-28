@@ -212,6 +212,8 @@ pub struct LiquiditySnapshotPayloadV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depth_behavior: Option<crate::liquidity_microstructure::DepthBehaviorSnapshotV1>,
     #[serde(default)]
+    pub depth_behavior_health: crate::liquidity_microstructure::DepthBehaviorHealthV1,
+    #[serde(default)]
     pub open_interest: crate::open_interest::OpenInterestSnapshotV1,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ten_minute_pricing: Option<crate::ten_minute_context::TenMinuteBaseFeaturesV1>,

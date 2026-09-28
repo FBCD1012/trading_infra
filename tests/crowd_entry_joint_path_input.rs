@@ -426,6 +426,7 @@ fn snapshot(at_ms: i64, price: f64) -> LiquidityApiSnapshotV1 {
                 rapid_execution: true,
                 suspected_spoof_liquidity: true,
             }),
+            depth_behavior_health: Default::default(),
             open_interest: Default::default(),
             ten_minute_pricing: None,
             signal_age_ms: Some(0),

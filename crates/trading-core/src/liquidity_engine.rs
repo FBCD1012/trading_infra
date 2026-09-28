@@ -7,7 +7,7 @@ use crate::{
     liquidity_domain::{
         DataConfidence, LiquidityMap, OrderBookStatus, WallQuality, WallQualitySnapshot,
     },
-    liquidity_microstructure::DepthBehaviorSnapshotV1,
+    liquidity_microstructure::{DepthBehaviorHealthV1, DepthBehaviorSnapshotV1},
     liquidity_service::{
         AggTradeSnapshot, BookTickerSnapshot, ClosedKlineHealthV1, HighSignalDisplayMode,
         HighSignalSnapshot, LiquidityApiEventPayloadV1, LiquidityApiEventV1,
@@ -39,6 +39,7 @@ pub struct LiquidityEngineSnapshot {
     pub book_ticker: Option<BookTickerSnapshot>,
     pub recent_agg_trades: Vec<AggTradeSnapshot>,
     pub depth_behavior: Option<DepthBehaviorSnapshotV1>,
+    pub depth_behavior_health: DepthBehaviorHealthV1,
     pub open_interest: OpenInterestSnapshotV1,
     pub ten_minute_pricing: Option<crate::ten_minute_context::TenMinuteBaseFeaturesV1>,
 }
@@ -78,6 +79,7 @@ impl LiquidityEngineSnapshot {
                 closed_kline_health: self.closed_kline_health.clone(),
                 recent_agg_trades: self.recent_agg_trades.clone(),
                 depth_behavior: self.depth_behavior.clone(),
+                depth_behavior_health: self.depth_behavior_health.clone(),
                 open_interest: self.open_interest.clone(),
                 ten_minute_pricing: self.ten_minute_pricing.clone(),
                 signal_age_ms: self.signal_age_ms,
@@ -126,6 +128,8 @@ pub struct LiquidityServiceHealthV1 {
     pub realized_volatility: RealizedVolatilitySnapshot,
     pub depth_pressure_ready: bool,
     pub book_ticker_ready: bool,
+    #[serde(default)]
+    pub depth_behavior_health: DepthBehaviorHealthV1,
     #[serde(default)]
     pub open_interest_contract_version: u32,
     #[serde(default)]
@@ -274,6 +278,7 @@ pub fn build_liquidity_service_health(
             monitor.depth_pressure != crate::liquidity_domain::DepthPressure::Unavailable
         }),
         book_ticker_ready: feed_latency_is_fresh(policy, latency.book_ticker.as_ref()),
+        depth_behavior_health: snapshot.snapshot.depth_behavior_health.clone(),
         open_interest_contract_version: snapshot.snapshot.open_interest.contract_version,
         open_interest_availability: snapshot.snapshot.open_interest.availability,
         open_interest_observed: snapshot.snapshot.open_interest.value.is_some(),

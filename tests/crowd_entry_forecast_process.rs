@@ -90,6 +90,7 @@ fn healthy(now: chrono::DateTime<Utc>) -> LiquidityServiceHealthV1 {
         realized_volatility: Default::default(),
         depth_pressure_ready: true,
         book_ticker_ready: true,
+        depth_behavior_health: Default::default(),
         open_interest_contract_version:
             trading_system::open_interest::OPEN_INTEREST_CONTRACT_VERSION,
         open_interest_availability:
@@ -223,6 +224,7 @@ fn snapshot(
             closed_kline_health: Default::default(),
             recent_agg_trades,
             depth_behavior: None,
+            depth_behavior_health: Default::default(),
             open_interest: trading_system::open_interest::OpenInterestSnapshotV1::default(),
             ten_minute_pricing: None,
             signal_age_ms: Some(20),

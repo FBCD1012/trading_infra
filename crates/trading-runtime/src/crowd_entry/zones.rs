@@ -222,6 +222,7 @@ mod tests {
                 closed_kline_health: Default::default(),
                 recent_agg_trades: Vec::new(),
                 depth_behavior: None,
+                depth_behavior_health: Default::default(),
                 open_interest: crate::open_interest::OpenInterestSnapshotV1::default(),
                 ten_minute_pricing: None,
                 signal_age_ms: None,

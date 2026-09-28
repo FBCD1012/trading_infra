@@ -72,6 +72,7 @@ pub fn build_single_snapshot_from_seed(
         book_ticker: None,
         recent_agg_trades: recent_agg_trade_snapshots(&trade_buffer, now),
         depth_behavior: None,
+        depth_behavior_health: Default::default(),
         open_interest: OpenInterestSnapshotV1::default(),
         ten_minute_pricing: None,
     }
@@ -131,6 +132,7 @@ pub fn build_initial_snapshot_with_policy(
             .and_then(book_ticker_snapshot_from_event),
         recent_agg_trades: recent_agg_trade_snapshots(&state.trade_buffer, now),
         depth_behavior: state.latest_depth_behavior.clone(),
+        depth_behavior_health: state.depth_behavior_health.clone(),
         open_interest: state
             .open_interest
             .snapshot(now, policy.open_interest_stale_after_secs),

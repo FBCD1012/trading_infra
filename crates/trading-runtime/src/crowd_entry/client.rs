@@ -406,6 +406,7 @@ mod tests {
             },
             depth_pressure_ready: ready,
             book_ticker_ready: ready,
+            depth_behavior_health: Default::default(),
             open_interest_contract_version: crate::open_interest::OPEN_INTEREST_CONTRACT_VERSION,
             open_interest_availability:
                 crate::open_interest::OpenInterestAvailabilityV1::Unavailable,

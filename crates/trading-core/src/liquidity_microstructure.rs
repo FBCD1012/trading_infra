@@ -488,6 +488,58 @@ pub struct DepthBehaviorSnapshotV1 {
     pub suspected_spoof_liquidity: bool,
 }
 
+pub const DEPTH_BEHAVIOR_HEALTH_SCHEMA_VERSION: &str = "depth_behavior_health.v1";
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum DepthBehaviorAvailabilityV1 {
+    #[default]
+    WarmingUp,
+    Healthy,
+    Degraded,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DepthBehaviorHealthV1 {
+    pub schema_version: String,
+    pub status: DepthBehaviorAvailabilityV1,
+    pub ready: bool,
+    pub pending_intervals: usize,
+    pub accepted_intervals: u64,
+    pub rejected_intervals: u64,
+    pub consecutive_rejections: u64,
+    pub last_rejection_reason: Option<String>,
+    pub invalid_through_ms: Option<i64>,
+    pub last_rejected_at_ms: Option<i64>,
+    pub last_accepted_at_ms: Option<i64>,
+}
+
+impl Default for DepthBehaviorHealthV1 {
+    fn default() -> Self {
+        Self {
+            schema_version: DEPTH_BEHAVIOR_HEALTH_SCHEMA_VERSION.to_string(),
+            status: DepthBehaviorAvailabilityV1::WarmingUp,
+            ready: false,
+            pending_intervals: 0,
+            accepted_intervals: 0,
+            rejected_intervals: 0,
+            consecutive_rejections: 0,
+            last_rejection_reason: None,
+            invalid_through_ms: None,
+            last_rejected_at_ms: None,
+            last_accepted_at_ms: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct DepthBehaviorPublicationV1 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<DepthBehaviorSnapshotV1>,
+    #[serde(default)]
+    pub health: DepthBehaviorHealthV1,
+}
+
 impl DepthBehaviorSnapshotV1 {
     pub fn from_window(row: &DepthBehaviorWindowRow) -> Self {
         let rapid_execution = row.window_secs <= 5
