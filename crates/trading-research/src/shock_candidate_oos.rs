@@ -733,7 +733,7 @@ pub fn settle_observation(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::shock_response::{FrozenShockCandidate, ShockState, StateThresholds, TradeEvent};
     use chrono::{TimeZone, Utc};
@@ -745,7 +745,7 @@ mod tests {
         },
     };
 
-    fn wall_snapshot(generated_at_ms: i64) -> LiquidityApiSnapshotV2 {
+    pub(crate) fn wall_snapshot(generated_at_ms: i64) -> LiquidityApiSnapshotV2 {
         LiquidityApiSnapshotV2 {
             schema_version: "liquidity_api_snapshot.v2".into(),
             generated_at: Utc.timestamp_millis_opt(generated_at_ms).single().unwrap(),
@@ -777,7 +777,7 @@ mod tests {
         }
     }
 
-    fn wall(
+    pub(crate) fn wall(
         observed_at_ms: i64,
         side: LiquiditySide,
         price: f64,

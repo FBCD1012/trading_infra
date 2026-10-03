@@ -22,6 +22,7 @@ pub mod fixed_joint_oos_display;
 pub mod historical_joint_replay;
 pub mod historical_tree_fusion;
 pub mod historical_walkforward;
+pub mod joint_microstructure_rebuild;
 pub mod oos_lifecycle;
 pub mod ops_report;
 pub mod optimization;

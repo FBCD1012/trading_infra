@@ -246,6 +246,43 @@ binance_rest_gateway_ensure() {
   return "$health_status"
 }
 
+# Opt-in launcher policy: a known REST cooldown is a wait state, not a crash.
+# Requires process_tree.sh for interruptible_sleep. Never probes Binance directly.
+binance_rest_gateway_wait_ready() {
+  local config_path="$1" timeout="$2" status deadline now remaining waited=0 last_minute=""
+  while true; do
+    status=0
+    binance_rest_gateway_ensure "$config_path" "$timeout" || status=$?
+    if ((status == 0)); then
+      if ((waited == 1)); then
+        [[ ! -t 2 ]] || printf '\r\033[2K' >&2
+        printf '[恢复] Binance REST冷却结束，继续启动；仍需通过行情预热\n' >&2
+      fi
+      return 0
+    fi
+    # Protocol/config/storage failures must not be hidden as cooldowns.
+    ((status == 75)) || return "$status"
+    [[ "$BINANCE_REST_GATEWAY_COOLDOWN_UNTIL_MS" =~ ^[0-9]+$ ]] || return 1
+    waited=1
+    deadline=$(((BINANCE_REST_GATEWAY_COOLDOWN_UNTIL_MS + 999) / 1000))
+    last_minute=""
+    while true; do
+      now="$(date +%s)"
+      remaining=$((deadline - now))
+      ((remaining > 0)) || break
+      if [[ -t 2 ]]; then
+        printf '\r\033[2K[等待] REST冷却剩余%ss｜到期自动复查｜Ctrl-C退出' "$remaining" >&2
+      elif [[ "$last_minute" != "$((remaining / 60))" ]]; then
+        printf '[等待] REST冷却剩余%ss｜到期自动复查｜Ctrl-C退出\n' "$remaining" >&2
+      fi
+      last_minute="$((remaining / 60))"
+      interruptible_sleep 1
+    done
+    [[ ! -t 2 ]] || printf '\r\033[2K' >&2
+    # The shared gateway can extend the deadline. Re-read it before starting.
+  done
+}
+
 binance_rest_gateway_stop_owned() {
   # Compatibility hook for launchers: a shared machine-wide gateway is deliberately persistent.
   BINANCE_REST_GATEWAY_PID=""

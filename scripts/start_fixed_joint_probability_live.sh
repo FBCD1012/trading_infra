@@ -7,6 +7,7 @@ source "$ROOT_DIR/scripts/lib/binance_rest_gateway.sh"
 RUNTIME_ROOT="${TRADING_RUNTIME_ROOT:-/Users/dongqing/trading_system}"
 export TRADING_RUNTIME_ROOT="$RUNTIME_ROOT"
 ARTIFACT="${FIXED_JOINT_ARTIFACT:-$RUNTIME_ROOT/artifacts/research_runs/fixed_direction_path_joint_vision_20260917_01/model.json}"
+WALL_CANDIDATE="${FIXED_JOINT_WALL_CANDIDATE:-}"
 CONFIG_PATH="${CONFIG_PATH:-$ROOT_DIR/config.yaml}"
 BIND_ADDR="${BIND_ADDR:-127.0.0.1:8787}"
 LIQUIDITY_BINARY="${FIXED_JOINT_LIQUIDITY_BINARY:-$RUNTIME_ROOT/target/release/trading_system}"
@@ -25,7 +26,7 @@ usage() {
     "Usage: scripts/start_fixed_joint_probability_live.sh [options]" "" \
     "One command owns Liquidity + Wall V2 + Frozen Interaction Joint OOS." \
     "Ctrl-C stops every owned process." "" \
-    "  --artifact PATH" "  --config PATH" "  --bind ADDR" "  --gateway-bind ADDR" "  --gateway-binary PATH" \
+    "  --artifact PATH" "  --wall-candidate PATH" "  --config PATH" "  --bind ADDR" "  --gateway-bind ADDR" "  --gateway-binary PATH" \
     "  --liquidity-binary PATH" \
     "  --collector-binary PATH" "  --output-dir PATH" "  --upstream-log PATH" \
     "  --startup-timeout-sec N" "  -h, --help"
@@ -33,6 +34,7 @@ usage() {
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --artifact) ARTIFACT="${2:?missing value}"; shift 2 ;;
+    --wall-candidate) WALL_CANDIDATE="${2:?missing value}"; shift 2 ;;
     --config) CONFIG_PATH="${2:?missing value}"; shift 2 ;;
     --bind) BIND_ADDR="${2:?missing value}"; shift 2 ;;
     --gateway-bind) GATEWAY_BIND="${2:?missing value}"; shift 2 ;;
@@ -63,10 +65,19 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
 [[ -f "$ARTIFACT" ]] || { printf 'joint artifact is missing: %s\n' "$ARTIFACT" >&2; exit 78; }
-"$COLLECTOR_BINARY" --artifact "$ARTIFACT" --output-dir "$OUTPUT_DIR" --validate-only
+run_collector() {
+  if [[ -n "$WALL_CANDIDATE" ]]; then
+    "$COLLECTOR_BINARY" --wall-candidate "$WALL_CANDIDATE" --wall-url "http://${BIND_ADDR}/v2/liquidity/snapshot" "$@"
+  else
+    "$COLLECTOR_BINARY" "$@"
+  fi
+}
+run_collector --artifact "$ARTIFACT" --output-dir "$OUTPUT_DIR" --validate-only
 BINANCE_REST_GATEWAY_BINARY="$GATEWAY_BINARY"
 BINANCE_REST_GATEWAY_BIND="$GATEWAY_BIND"
-binance_rest_gateway_ensure "$CONFIG_PATH" "$STARTUP_TIMEOUT_SEC"
+gateway_status=0
+binance_rest_gateway_wait_ready "$CONFIG_PATH" "$STARTUP_TIMEOUT_SEC" || gateway_status=$?
+[[ "$gateway_status" == "0" ]] || exit "$gateway_status"
 GATEWAY_URL="$BINANCE_REST_GATEWAY_URL"
 GATEWAY_PID="$BINANCE_REST_GATEWAY_PID"; GATEWAY_OWNED="$BINANCE_REST_GATEWAY_OWNED"
 printf '[就绪] Binance REST共享网关 · %s\n' "$GATEWAY_URL"
@@ -127,7 +138,7 @@ while true; do
 done
 printf '[就绪] 新版联合 OOS 事实源已就绪\n'
 
-"$COLLECTOR_BINARY" --artifact "$ARTIFACT" --output-dir "$OUTPUT_DIR" --liquidity-url "http://${BIND_ADDR}/v1/liquidity/snapshot" &
+run_collector --artifact "$ARTIFACT" --output-dir "$OUTPUT_DIR" --liquidity-url "http://${BIND_ADDR}/v1/liquidity/snapshot" &
 COLLECTOR_PID=$!
 status=0; failures=0
 while process_is_running "$COLLECTOR_PID"; do

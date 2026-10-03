@@ -13,6 +13,11 @@ LAUNCHER = ROOT / "scripts/start_fixed_joint_probability_live.sh"
 
 
 class FixedJointLauncherTests(unittest.TestCase):
+    def test_wall_candidate_option_is_discoverable(self):
+        result = subprocess.run(["bash", str(LAUNCHER), "--help"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("--wall-candidate", result.stdout)
+
     def setup_case(self, root, reused=False, failing=False):
         binaries = root / "bin"
         binaries.mkdir()
@@ -24,7 +29,9 @@ class FixedJointLauncherTests(unittest.TestCase):
             "curl": """#!/usr/bin/env bash
 url="${!#}"
 case "$url" in
-  */v1/status) printf '{"cooldown_until_ms":null}';;
+  */v1/status)
+    printf 'status\n' >> "$CASE_ROOT/status.calls"
+    if [[ -f "$CASE_ROOT/cooldown.json" ]]; then cat "$CASE_ROOT/cooldown.json"; else printf '{"cooldown_until_ms":null}'; fi;;
   *18787*/v1/health) printf '{"protocol":"binance-rest-gateway-v2"}';;
   */v1/liquidity/health)
     [[ -f "$CASE_ROOT/ready" ]] || exit 7
@@ -78,6 +85,78 @@ while true; do sleep 1; done
         status = subprocess.run(["ps", "-p", path.read_text(), "-o", "stat="],
                                 capture_output=True, text=True).stdout.strip()
         self.assertTrue(not status or status.startswith("Z"), status)
+
+    def test_cooldown_waits_then_rechecks_extended_deadline(self):
+        import json
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            command, env = self.setup_case(root, reused=True, failing=True)
+            until = int(time.time()*1000)+2500
+            (root / "cooldown.json").write_text(json.dumps({"cooldown_until_ms":until,"cooldown_reason":"http_418"}))
+            proc = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                time.sleep(1)
+                self.assertIsNone(proc.poll(), "cooldown must not exit with 75")
+                self.assertFalse((root / "collector.pid").exists())
+                self.assertEqual((root / "status.calls").read_text().count("status"), 1)
+                extended=int(time.time()*1000)+4500
+                (root / "cooldown.json").write_text(json.dumps({"cooldown_until_ms":extended,"cooldown_reason":"http_418"}))
+                time.sleep(3)
+                self.assertIsNone(proc.poll())
+                self.assertFalse((root / "collector.pid").exists())
+                stdout, stderr=proc.communicate(timeout=15)
+                self.assertEqual(proc.returncode,23,stderr)
+                self.assertIn("继续启动",stderr)
+                self.assertTrue((root / "collector.pid").exists())
+            finally:
+                if proc.poll() is None: proc.terminate()
+                proc.communicate(timeout=15)
+
+    def test_cooldown_single_ctrl_c_exits_without_starting_sources(self):
+        import json
+        with tempfile.TemporaryDirectory() as raw:
+            root=Path(raw)
+            command,env=self.setup_case(root)
+            (root / "cooldown.json").write_text(json.dumps({"cooldown_until_ms":int(time.time()*1000)+60000,"cooldown_reason":"http_418"}))
+            proc=subprocess.Popen(command,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+            try:
+                time.sleep(1)
+                self.assertIsNone(proc.poll())
+                proc.send_signal(signal.SIGINT)
+                _,stderr=proc.communicate(timeout=5)
+                self.assertEqual(proc.returncode,130,stderr)
+                self.assertFalse((root / "collector.pid").exists())
+                self.assertFalse((root / "liquidity.pid").exists())
+            finally:
+                if proc.poll() is None: proc.terminate()
+                proc.communicate(timeout=15)
+
+    def test_wall_candidate_arguments_and_single_sigint(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            command, env = self.setup_case(root, reused=True)
+            command += ["--wall-candidate", str(root / "wall-model.json")]
+            proc = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                deadline = time.monotonic() + 8
+                while not (root / "collector.args").exists() and time.monotonic() < deadline:
+                    time.sleep(.05)
+                self.assertTrue((root / "collector.args").exists())
+                args = (root / "collector.args").read_text()
+                self.assertIn("--wall-candidate", args)
+                self.assertIn(str(root / "wall-model.json"), args)
+                self.assertIn("/v2/liquidity/snapshot", args)
+                proc.send_signal(signal.SIGINT)
+                _, stderr = proc.communicate(timeout=15)
+                self.assertEqual(proc.returncode, 130, stderr)
+                self.assert_not_running(root / "collector.pid")
+                self.assertFalse((root / "liquidity.pid").exists())
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    proc.communicate(timeout=15)
+                if proc.stdout: proc.stdout.close()
+                if proc.stderr: proc.stderr.close()
 
     def test_owned_upstream_signal_cleanup_and_arguments(self):
         with tempfile.TemporaryDirectory() as raw:

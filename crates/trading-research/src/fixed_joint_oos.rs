@@ -231,7 +231,7 @@ pub struct Settlement {
     pub actionable: bool,
 }
 
-fn read_ledger<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>> {
+pub(crate) fn read_ledger<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>> {
     if !path.exists() {
         return Ok(vec![]);
     }
@@ -256,7 +256,7 @@ fn read_ledger<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>> {
     }
     Ok(result)
 }
-fn durable_append<T: Serialize>(
+pub(crate) fn durable_append<T: Serialize>(
     ledger: &mut IdempotentCsvLedger,
     path: &Path,
     key: &str,
@@ -1236,6 +1236,77 @@ mod tests {
                 .interactive_probability,
             p.interactive_probability
         );
+    }
+    #[test]
+    fn wall_sidecar_records_before_settlement_recovers_and_preserves_missing_wall_fallback() {
+        use crate::joint_microstructure_rebuild::{
+            features::{FEATURE_PROTOCOL_V2, project_wall_online},
+            live_wall::LiveWall,
+            model::Model,
+        };
+        // No wall, active wall, missing phase120, stale snapshots.
+        for scenario in 0..4 {
+            let active = scenario == 1;
+            let (input, output, trades) = fixture();
+            let mut oos = JointOos::open(&input, &output, 1199000, "s".into(), "r".into()).unwrap();
+            let phases = json!([{"phase":120,"direction":[0.5],"path":vec![1.;6],"wall":vec![0.;30]},
+                {"phase":180,"direction":[0.5,0.5],"path":vec![1.;9],"wall":vec![0.;30]}]);
+            let (names, _) = project_wall_online(&phases).unwrap();
+            let expert = Model::fit(&[vec![0.; 77]], &[0], 1, 0, 1).unwrap();
+            let payload = json!({"schema_version":"joint_active_wall_frozen.v1","frozen_at_ms":1198000,"phase_ms":180000,"target":"T0+600000","actionable":false,
+                "original":serde_json::from_slice::<Value>(&fs::read(&input).unwrap()).unwrap(),"original_file_sha256":oos.model_sha256,
+                "expert":{"schema_version":"joint_microstructure_boost.v2","feature_protocol":FEATURE_PROTOCOL_V2,"variant":"wall","actionable":false,
+                "frozen_joint_sha256":oos.model_sha256,"trained_through_ms":4,"selected_through_ms":5,"calibrated_through_ms":6,
+                "feature_names":names,"prior":[0.5,0.25,0.25],"calibration_weight":1.,"model":expert}});
+            let package = output.join("wall-model.json");
+            atomic_json::write_pretty(&package,&json!({"sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(&payload).unwrap())),"payload":payload})).unwrap();
+            let paired_dir = output.join("wall_candidate");
+            let mut sidecar = LiveWall::open(&package, &paired_dir, &oos).unwrap();
+            for second in 1..=181 {
+                let now = 1200000 + second * 1000 + 100;
+                let f = facts(&trades, now);
+                if scenario != 0 && !(scenario == 2 && second <= 122) {
+                    let generated = now - if scenario == 3 { 5000 } else { 1100 };
+                    let mut wall = crate::shock_candidate_oos::tests::wall_snapshot(generated);
+                    wall.walls.push(crate::shock_candidate_oos::tests::wall(
+                        generated,
+                        trading_core::liquidity_domain::LiquiditySide::Below,
+                        99.,
+                        10.,
+                        50.,
+                        100.,
+                        10.,
+                        20.,
+                        5.,
+                    ));
+                    sidecar.observe_wall(wall, now, now);
+                }
+                sidecar.capture(&f, now).unwrap();
+                oos.tick(&f, now).unwrap();
+            }
+            let p = &oos.predictions[0];
+            sidecar.record(p, &oos, || 1381200).unwrap();
+            sidecar.record(p, &oos, || 1381300).unwrap();
+            assert_eq!(sidecar.predictions.len(), 1);
+            let row = &sidecar.predictions[0];
+            assert!(row.get("outcome").is_none());
+            if active {
+                assert_eq!(row["route"], "ACTIVE_WALL_EXPERT");
+                assert_eq!(row["final"], json!([0.5, 0.25, 0.25]));
+            } else {
+                assert_eq!(row["final"], row["original"]);
+            }
+            assert_eq!(sidecar.report(&oos).unwrap()["pending"], 1);
+            drop(sidecar);
+            let recovered = LiveWall::open(&package, &paired_dir, &oos).unwrap();
+            oos.tick(&facts(&trades, 1801100), 1801100).unwrap();
+            assert_eq!(recovered.report(&oos).unwrap()["scored"], 1);
+            let late_dir = output.join("late_sidecar");
+            let mut late = LiveWall::open(&package, &late_dir, &oos).unwrap();
+            late.record(&oos.predictions[0], &oos, || 1801100).unwrap();
+            assert!(late.predictions.is_empty());
+            assert_eq!(late.rejected_late, 1);
+        }
     }
     #[test]
     fn late_new_trade_cannot_revise_a_frozen_second() {
