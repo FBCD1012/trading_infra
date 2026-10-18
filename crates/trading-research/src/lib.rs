@@ -8,6 +8,7 @@ pub mod cross_market_fusion_training;
 pub mod cross_market_probability;
 pub mod crowd_entry_joint_path;
 pub mod daily_report;
+pub mod descriptive_market_state;
 pub mod dynamic_wall_audit;
 pub mod dynamic_wall_gate;
 pub mod dynamic_wall_lifecycle;
