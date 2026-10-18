@@ -1,0 +1,75 @@
+{
+  "protocol": "market_evidence_state_isolation_verification.v1",
+  "verified_at_utc": "2026-10-18T18:51:46Z",
+  "branch": "codex/wall-evidence-continuity",
+  "head_commit": "6f29a7690525c9607b75ebd6982d217775eb521c",
+  "implementation_commits": [
+    "42df80db",
+    "e8005306",
+    "6965d6d4",
+    "4f7f7b1b",
+    "1109b516",
+    "6f29a769"
+  ],
+  "result": "PASS_WITH_LIVE_ATTACHMENT_DEFERRED",
+  "research_only": true,
+  "behavioral_promotion_allowed": false,
+  "checks": {
+    "focused_contract_suites": {
+      "status": "PASS",
+      "passed": 34,
+      "failed": 0,
+      "suites": [
+        "microstructure_evidence_contract",
+        "microstructure_evidence_assembly",
+        "descriptive_market_state",
+        "microstructure_evidence_replay",
+        "microstructure_evidence_live",
+        "microstructure_evidence_display"
+      ]
+    },
+    "trading_core_full": {
+      "command": "cargo test -p trading-core",
+      "status": "PASS"
+    },
+    "trading_research_full": {
+      "command": "cargo test -p trading-research",
+      "status": "PASS"
+    },
+    "workspace_all_targets": {
+      "command": "cargo check --workspace --all-targets",
+      "status": "PASS"
+    },
+    "model_probability_parity": {
+      "status": "PASS",
+      "tests": [
+        "fixed_joint_model::tests::frozen_direction_uses_original_z_transform_without_fitting",
+        "renders_the_existing_scorers_values_without_recalculating_or_rescaling",
+        "missing_depth_falls_back_bit_for_bit_to_rolling_core",
+        "renderer_has_exactly_four_semantic_lines_and_preserves_model_probability_text"
+      ]
+    },
+    "offline_replay_determinism": {
+      "status": "PASS",
+      "evidence": "replay_is_byte_deterministic_and_count_conserving plus audit_accepts_verified_output_and_rejects_tampering"
+    },
+    "implementation_scope": {
+      "status": "PASS",
+      "model_artifacts_modified": false,
+      "probability_algorithm_modified": false,
+      "decision_threshold_modified": false,
+      "settlement_admission_modified": false,
+      "existing_samples_modified": false,
+      "current_collector_restarted": false
+    }
+  },
+  "live_attachment": {
+    "performed": false,
+    "reason": "CURRENT_LIVE_PRODUCER_DOES_NOT_YET_PERSIST_COMPLETE_CANONICAL_EVIDENCE_INPUT",
+    "missing_inputs": [
+      "exact 60/120/180 second trade horizons",
+      "20 minute closed-candle regime facts"
+    ],
+    "safety_decision": "Do not attach the renderer to the existing operator CLI and do not infer missing facts from probabilities or legacy context."
+  }
+}
