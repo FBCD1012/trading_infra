@@ -46,6 +46,7 @@ pub mod historical_walkforward;
 pub mod joint_microstructure_rebuild;
 pub mod live_range_depth;
 pub mod microstructure_evidence;
+pub mod microstructure_evidence_live;
 pub mod microstructure_joint_data;
 pub mod microstructure_joint_model;
 pub mod near_depth;
