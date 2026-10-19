@@ -1,6 +1,7 @@
 """Own collection -> readiness -> frozen OOS; never fit, trade, unlink locks or kill writers."""
 import argparse
 import fcntl
+import hashlib
 import http.client
 import json
 import os
@@ -173,6 +174,36 @@ def resolve_collection(args):
         raise RuntimeError(f"无效采集代际身份：{key!r}；未启动任何子进程")
     generation = (args.collection_generation_root / key).resolve()
     args.collection = generation / "continuous_depth"
+    return key
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def resolve_output(args, collection_generation_key):
+    """Use one append-only OOS ledger per complete frozen runtime identity."""
+    if args.output_dir is not None:
+        args.output_dir = args.output_dir.resolve()
+        return None
+    model_files = {
+        name: sha256_file(args.model_dir / (name + ".json"))
+        for name in ["bases", "joint", "model", "prior_model", "producer_model"]
+    }
+    descriptor = {
+        "schema_version": "continuous_state_launcher_output.v1",
+        "collection": str(args.collection),
+        "collection_generation_key": collection_generation_key,
+        "model_files": model_files,
+        "oos_binary_sha256": sha256_file(args.oos_binary),
+    }
+    encoded = json.dumps(descriptor, sort_keys=True, separators=(",", ":")).encode()
+    key = "state-" + hashlib.sha256(encoded).hexdigest()
+    args.output_dir = (args.output_generation_root / key).resolve()
     return key
 
 
@@ -366,7 +397,6 @@ def main():
     parser = argparse.ArgumentParser(description="一条命令：采集/复用 → 就绪等待 → 连续半径状态门控 Future OOS；仅研究、不下单")
     defaults = {
         "model-dir": runtime / "artifacts/research/continuous_trade_state_gate_20261012_v1",
-        "output-dir": runtime / "logs/continuous_state_future_oos_v3",
         "oos-binary": runtime / "target/release/continuous_state_filtered_oos",
         "evidence-sidecar-binary": runtime / "target/release/microstructure_evidence_live",
         "collector-binary": runtime / "target/release/fixed_joint_probability_oos",
@@ -375,10 +405,16 @@ def main():
     for name, default in defaults.items():
         parser.add_argument("--" + name, type=Path, default=default)
     parser.add_argument("--collection", type=Path)
+    parser.add_argument("--output-dir", type=Path)
     parser.add_argument(
         "--collection-generation-root",
         type=Path,
         default=runtime / "logs/continuous_depth_collection_generations",
+    )
+    parser.add_argument(
+        "--output-generation-root",
+        type=Path,
+        default=runtime / "logs/continuous_state_future_oos_generations",
     )
     parser.add_argument("--evidence-inbox", type=Path)
     parser.add_argument("--evidence-output", type=Path)
@@ -390,16 +426,11 @@ def main():
         key = name.replace("-", "_")
         setattr(args, key, getattr(args, key).resolve())
     args.collection_generation_root = args.collection_generation_root.resolve()
+    args.output_generation_root = args.output_generation_root.resolve()
     if not (0 < args.startup_timeout_sec <= 86400 and 0 < args.shutdown_timeout_sec <= 300):
         parser.error("timeouts must be positive and bounded")
     try:
         generation_key = resolve_collection(args)
-        args.evidence_inbox = (args.evidence_inbox or args.collection / "canonical_evidence_inbox").resolve()
-        args.evidence_output = (args.evidence_output or args.output_dir / "canonical_evidence_sidecar").resolve()
-        if generation_key is not None:
-            print(f"[目录] 当前采集代际 {generation_key}｜旧目录只读保留", flush=True)
-        if args.collection in args.output_dir.parents or args.output_dir in args.collection.parents or args.collection == args.output_dir:
-            raise RuntimeError("采集与OOS目录必须分开")
         for p in [args.oos_binary, args.evidence_sidecar_binary, args.collector_binary]:
             if not p.is_file() or not os.access(p, os.X_OK):
                 raise RuntimeError(f"缺少可执行文件 {p}；先构建，不在实时启动中编译")
@@ -407,6 +438,16 @@ def main():
                   for n in ["model", "producer_model", "prior_model", "bases", "joint"]]]:
             if not p.is_file():
                 raise RuntimeError(f"缺少文件 {p}")
+        output_key = resolve_output(args, generation_key)
+        args.evidence_inbox = (args.evidence_inbox or args.collection / "canonical_evidence_inbox").resolve()
+        args.evidence_output = (args.evidence_output or args.output_dir / "canonical_evidence_sidecar").resolve()
+        if generation_key is not None or output_key is not None:
+            print(
+                f"[目录] 采集 {generation_key or '显式目录'}｜OOS {output_key or '显式目录'}｜旧目录只读保留",
+                flush=True,
+            )
+        if args.collection in args.output_dir.parents or args.output_dir in args.collection.parents or args.collection == args.output_dir:
+            raise RuntimeError("采集与OOS目录必须分开")
         args.output_dir.mkdir(parents=True, exist_ok=True)
         with (args.output_dir / "operator.lock").open("a+") as lease:
             try:

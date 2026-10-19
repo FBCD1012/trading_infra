@@ -22,6 +22,35 @@ import continuous_state_launcher
 
 
 class NoReplacement(unittest.TestCase):
+    def test_oos_generation_is_stable_and_changes_with_frozen_binary(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            model = root / "model"
+            model.mkdir()
+            for name in ["bases", "joint", "model", "prior_model", "producer_model"]:
+                (model / (name + ".json")).write_text("{}")
+            binary = root / "oos"
+            binary.write_bytes(b"first")
+            common = dict(
+                output_dir=None,
+                output_generation_root=root / "outputs",
+                collection=root / "collection",
+                model_dir=model,
+                oos_binary=binary,
+            )
+            first = SimpleNamespace(**common)
+            first_key = continuous_state_launcher.resolve_output(first, "generation-a")
+            repeated = SimpleNamespace(**common)
+            repeated_key = continuous_state_launcher.resolve_output(repeated, "generation-a")
+            self.assertEqual(first_key, repeated_key)
+            self.assertEqual(first.output_dir, repeated.output_dir)
+
+            binary.write_bytes(b"second")
+            changed = SimpleNamespace(**common)
+            changed_key = continuous_state_launcher.resolve_output(changed, "generation-a")
+            self.assertNotEqual(changed_key, first_key)
+            self.assertNotEqual(changed.output_dir, first.output_dir)
+
     def test_launcher_lease_requires_matching_live_process_identity(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
@@ -255,7 +284,7 @@ exit $?
 
     def test_default_collection_binds_current_generation(self):
         command = self.command[:]
-        for option in ["--collection", "--evidence-inbox"]:
+        for option in ["--collection", "--evidence-inbox", "--evidence-output", "--output-dir"]:
             index = command.index(option)
             del command[index:index + 2]
         (self.root / "allow_ready").touch()
@@ -273,6 +302,17 @@ exit $?
             str(collection / "canonical_evidence_inbox"),
         )
         self.assertEqual(oos_args[oos_args.index("--collection") + 1], str(collection))
+        output = Path(oos_args[oos_args.index("--output-dir") + 1])
+        self.assertEqual(
+            output.parent,
+            self.root / "logs/continuous_state_future_oos_generations",
+        )
+        self.assertRegex(output.name, r"\Astate-[0-9a-f]{64}\Z")
+        self.assertNotEqual(output, self.root / "logs/continuous_state_future_oos_v3")
+        self.assertEqual(
+            Path(evidence_args[evidence_args.index("--output-dir") + 1]),
+            output / "canonical_evidence_sidecar",
+        )
 
         process.send_signal(signal.SIGINT)
         self.assertEqual(process.wait(timeout=8), 130)
@@ -302,7 +342,9 @@ exit $?
         p = self.launch(command)
         self.wait_event('oos_started')
         args = json.loads((self.root / 'oos.args').read_text())
-        self.assertEqual(args[args.index('--output-dir')+1], str(self.root / 'logs/continuous_state_future_oos_v3'))
+        output = Path(args[args.index('--output-dir')+1])
+        self.assertEqual(output.parent, self.root / 'logs/continuous_state_future_oos_generations')
+        self.assertRegex(output.name, r'\Astate-[0-9a-f]{64}\Z')
         report = self.root / 'collection/continuous_depth/report.json'
         before = json.loads(report.read_text())['updated_at_ms']
         time.sleep(.15)
