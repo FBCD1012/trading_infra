@@ -19,6 +19,7 @@ from joint_oos_restart import RestartError, executable_matches, launcher_command
 ROOT = Path(__file__).resolve().parents[2]
 READY = {"COLLECTING", "PREDICTED", "RESEARCH_INPUT_HEALTHY_WAITING_NEXT_WINDOW"}
 LOCK_OWNER_PUBLISH_GRACE_SEC = 2.0
+GENERATION_KEY = re.compile(r"\Amodel-[0-9a-f]{64}-build-[0-9a-f]{64}\Z")
 
 
 def read_report(source):
@@ -136,6 +137,43 @@ def shared_cooldown_until():
     finally:
         if connection is not None:
             connection.close()
+
+
+def resolve_collection(args):
+    """Bind an implicit collection path to the collector's immutable generation."""
+    if args.collection is not None:
+        args.collection = args.collection.resolve()
+        return None
+    command = [
+        str(args.collector_binary),
+        "--artifact",
+        str(args.model_dir / "producer_model.json"),
+        "--output-dir",
+        str(args.collection_generation_root),
+        "--collect-continuous-depth",
+        "--print-collection-generation-key",
+    ]
+    try:
+        result = subprocess.run(
+            command,
+            cwd=ROOT,
+            env=dict(os.environ, TRADING_RUNTIME_ROOT=str(args.runtime_root)),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError("采集代际身份查询超时；未启动任何子进程") from error
+    key = result.stdout.strip()
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise RuntimeError(f"采集代际身份查询失败 exit={result.returncode}: {detail[-1000:]}")
+    if GENERATION_KEY.fullmatch(key) is None:
+        raise RuntimeError(f"无效采集代际身份：{key!r}；未启动任何子进程")
+    generation = (args.collection_generation_root / key).resolve()
+    args.collection = generation / "continuous_depth"
+    return key
 
 
 class Launcher:
@@ -328,7 +366,6 @@ def main():
     parser = argparse.ArgumentParser(description="一条命令：采集/复用 → 就绪等待 → 连续半径状态门控 Future OOS；仅研究、不下单")
     defaults = {
         "model-dir": runtime / "artifacts/research/continuous_trade_state_gate_20261012_v1",
-        "collection": runtime / "logs/continuous_depth_collection_v3/continuous_depth",
         "output-dir": runtime / "logs/continuous_state_future_oos_v3",
         "oos-binary": runtime / "target/release/continuous_state_filtered_oos",
         "evidence-sidecar-binary": runtime / "target/release/microstructure_evidence_live",
@@ -337,6 +374,12 @@ def main():
     }
     for name, default in defaults.items():
         parser.add_argument("--" + name, type=Path, default=default)
+    parser.add_argument("--collection", type=Path)
+    parser.add_argument(
+        "--collection-generation-root",
+        type=Path,
+        default=runtime / "logs/continuous_depth_collection_generations",
+    )
     parser.add_argument("--evidence-inbox", type=Path)
     parser.add_argument("--evidence-output", type=Path)
     parser.add_argument("--startup-timeout-sec", type=float, default=300)
@@ -346,11 +389,15 @@ def main():
     for name in defaults:
         key = name.replace("-", "_")
         setattr(args, key, getattr(args, key).resolve())
-    args.evidence_inbox = (args.evidence_inbox or args.collection / "canonical_evidence_inbox").resolve()
-    args.evidence_output = (args.evidence_output or args.output_dir / "canonical_evidence_sidecar").resolve()
+    args.collection_generation_root = args.collection_generation_root.resolve()
     if not (0 < args.startup_timeout_sec <= 86400 and 0 < args.shutdown_timeout_sec <= 300):
         parser.error("timeouts must be positive and bounded")
     try:
+        generation_key = resolve_collection(args)
+        args.evidence_inbox = (args.evidence_inbox or args.collection / "canonical_evidence_inbox").resolve()
+        args.evidence_output = (args.evidence_output or args.output_dir / "canonical_evidence_sidecar").resolve()
+        if generation_key is not None:
+            print(f"[目录] 当前采集代际 {generation_key}｜旧目录只读保留", flush=True)
         if args.collection in args.output_dir.parents or args.output_dir in args.collection.parents or args.collection == args.output_dir:
             raise RuntimeError("采集与OOS目录必须分开")
         for p in [args.oos_binary, args.evidence_sidecar_binary, args.collector_binary]:
