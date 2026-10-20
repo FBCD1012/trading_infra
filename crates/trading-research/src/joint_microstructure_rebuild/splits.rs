@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use anyhow::{ensure, Result};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -133,24 +133,18 @@ mod tests {
         assert_eq!(skipped.len(), 5);
         let mut seen = std::collections::BTreeSet::new();
         for (day, split) in folds {
-            assert!(
-                split
-                    .test
-                    .iter()
-                    .all(|&i| starts[i] / 86_400_000 == day && seen.insert(i))
-            );
-            assert!(
-                split
-                    .tuning
-                    .iter()
-                    .all(|&i| starts[i] / 86_400_000 == day - 2)
-            );
-            assert!(
-                split
-                    .calibration
-                    .iter()
-                    .all(|&i| starts[i] / 86_400_000 == day - 1)
-            );
+            assert!(split
+                .test
+                .iter()
+                .all(|&i| starts[i] / 86_400_000 == day && seen.insert(i)));
+            assert!(split
+                .tuning
+                .iter()
+                .all(|&i| starts[i] / 86_400_000 == day - 2));
+            assert!(split
+                .calibration
+                .iter()
+                .all(|&i| starts[i] / 86_400_000 == day - 1));
             for (a, b) in [
                 (&split.train, &split.tuning),
                 (&split.tuning, &split.calibration),

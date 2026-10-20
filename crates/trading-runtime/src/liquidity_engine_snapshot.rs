@@ -249,6 +249,7 @@ pub fn recent_agg_trade_snapshots(
             exchange_event_time: trade.exchange_event_time,
             transaction_time: trade.transaction_time,
             local_received_at: trade.local_received_at,
+            committed_frame: trade.committed_frame.clone(),
         })
         .collect();
     trades.reverse();
@@ -305,6 +306,7 @@ mod tests {
 
     use trading_core::{
         liquidity_domain::{CurrentPriceSource, LiquidityMap, LiquidityStatus, OrderBookStatus},
+        liquidity_service::AggTradeSnapshot,
         market_data::Candle,
         rolling_buffer::RollingBuffer,
     };
@@ -373,7 +375,53 @@ mod tests {
             exchange_event_time: Some(ts),
             transaction_time: Some(ts),
             local_received_at: ts,
+            committed_frame: None,
         }
+    }
+
+    #[test]
+    fn recent_snapshot_preserves_committed_frame_evidence_and_legacy_json_omits_it() {
+        use trading_core::market_ingress::{
+            CommittedMarketFrameEvidenceV1, MarketFeedKind, MarketFrameIdentityV1,
+            MarketFrameSourceV1,
+        };
+
+        let now = Utc.timestamp_millis_opt(1_800_000).single().unwrap();
+        let mut committed_trade = trade(1, now - Duration::milliseconds(250));
+        committed_trade.committed_frame = Some(
+            CommittedMarketFrameEvidenceV1::new(
+                MarketFrameIdentityV1::new(
+                    MarketFeedKind::AggTrade,
+                    "BTCUSDT",
+                    9,
+                    3,
+                    committed_trade.local_received_at,
+                )
+                .unwrap(),
+                committed_trade.local_received_at + Duration::milliseconds(5),
+                MarketFrameSourceV1::WebSocket,
+                "b".repeat(64),
+            )
+            .unwrap(),
+        );
+        let mut buffer = RollingBuffer::new(8);
+        buffer.push(committed_trade);
+
+        let snapshots = recent_agg_trade_snapshots(&buffer, now);
+        assert_eq!(
+            snapshots[0]
+                .committed_frame
+                .as_ref()
+                .unwrap()
+                .identity
+                .ingress_sequence,
+            9
+        );
+
+        let mut json = serde_json::to_value(&snapshots[0]).unwrap();
+        json.as_object_mut().unwrap().remove("committed_frame");
+        let decoded: AggTradeSnapshot = serde_json::from_value(json).unwrap();
+        assert!(decoded.committed_frame.is_none());
     }
 
     #[test]

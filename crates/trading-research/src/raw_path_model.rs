@@ -1,6 +1,6 @@
 //! Offline event-time reconstructed RAW path candidate; never execution-grade.
 
-use anyhow::{Result, ensure};
+use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use trading_core::path_structure_raw_v2::{
     PathStructureRawObservationV2 as Observation, PathStructureRawTrajectoryPointV2 as Point,

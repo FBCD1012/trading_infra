@@ -5,7 +5,7 @@ use crate::oos_kernel::serialized_sha256_prefixed;
 use crate::ten_minute_m2::M2LiveOutcome;
 
 use super::{
-    InputReasonV1, InputStatusV1, JOINT_SHADOW_SCHEMA, JointEvaluationV1, JointShadowPolicyV1,
+    InputReasonV1, InputStatusV1, JointEvaluationV1, JointShadowPolicyV1, JOINT_SHADOW_SCHEMA,
 };
 
 pub const JOINT_SHADOW_STATE_SCHEMA: &str = "ten_minute_pricing_path_joint_shadow_state.v1";

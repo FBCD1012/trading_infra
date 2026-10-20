@@ -160,6 +160,10 @@ fn wall_v2_snapshot(
 ) -> LiquidityApiSnapshotV2 {
     let now = Utc::now();
     LiquidityApiSnapshotV2 {
+        trade_input: None,
+        aggregate_depth: None,
+        adaptive_depth: None,
+        near_book: None,
         schema_version: "liquidity_api_snapshot.v2".into(),
         generated_at: now,
         symbol: "BTCUSDT".into(),
@@ -187,6 +191,7 @@ fn wall_v2_snapshot(
         ask_segments: vec![],
         vacuum_regions: vec![],
         walls: vec![WallObservationV2 {
+            book_presence: None,
             wall_id: format!("{side:?}:{price:.2}"),
             observed_at: now,
             side,

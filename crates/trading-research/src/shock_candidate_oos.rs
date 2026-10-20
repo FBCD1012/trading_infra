@@ -1,5 +1,5 @@
 //! Prospective, research-only evaluation of the frozen shock exhaustion candidate.
-use anyhow::{Context, Result, ensure};
+use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use trading_core::{
     liquidity_domain::LiquiditySide,
@@ -10,8 +10,8 @@ use trading_core::{
 };
 
 use crate::shock_response::{
-    FlowWindow, FrozenShockCandidate, HorizonOutcome, ShockState, StateSample, TradeEvent,
-    TradeShockFeatures, horizon_outcome, multi_scale_flow_windows, trade_shock_features,
+    horizon_outcome, multi_scale_flow_windows, trade_shock_features, FlowWindow,
+    FrozenShockCandidate, HorizonOutcome, ShockState, StateSample, TradeEvent, TradeShockFeatures,
 };
 
 pub const PROTOCOL: &str = "shock_candidate_future_oos.v3";
@@ -21,8 +21,9 @@ const SAMPLE_TARGET: usize = 1_000;
 const PROGRESS_BAR_WIDTH: usize = 28;
 const MARKET_SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ProgressSnapshot {
+    pub collection: Option<crate::collection_progress::CollectionProgress>,
     pub status: String,
     pub observations: usize,
     pub settlements: usize,
@@ -173,11 +174,16 @@ pub fn progress_line(progress: &ProgressSnapshot) -> String {
             )
         },
     );
+    let collection = progress
+        .collection
+        .as_ref()
+        .map(|p| format!("\n{}", p.lines().join("\n")))
+        .unwrap_or_default();
     format!(
         "{runtime}\n\
          成交基线  [{flow_bar}] {}/{} {:.1}% | 待结算{} | 隔离{}\n\
          Wall联合  [{wall_bar}] {}/{} {:.1}% | 待结算{} | 隔离{} | 成交旁路{}\n\
-         {failed_retest}\n\
+         {failed_retest}{collection}\n\
          行情 {spinner} {market_state} | 反扫触发{} | {}",
         progress.settlements,
         SAMPLE_TARGET,
@@ -209,6 +215,14 @@ pub fn terminal_progress_clear_for(progress: &ProgressSnapshot) -> String {
 }
 
 pub fn terminal_progress_frame(progress: &ProgressSnapshot, replace_existing: bool) -> String {
+    if progress.collection.is_some() {
+        let prefix = if replace_existing {
+            terminal_progress_clear_for(progress)
+        } else {
+            "\r\x1b[2K".into()
+        };
+        return format!("{prefix}\x1b[?7l{}\x1b[?7h", progress_line(progress));
+    }
     let prefix = if replace_existing {
         return format!(
             "{}{}",
@@ -222,6 +236,71 @@ pub fn terminal_progress_frame(progress: &ProgressSnapshot, replace_existing: bo
 }
 
 pub fn wall_snapshot_is_training_grade(snapshot: &LiquidityApiSnapshotV2, cutoff_ms: i64) -> bool {
+    wall_snapshot_grade(snapshot, cutoff_ms, false)
+}
+
+/// V3 live joint policy only. Shared shock/event consumers keep the old gate.
+pub(crate) fn current_qualified_wall_snapshot_is_training_grade(
+    snapshot: &LiquidityApiSnapshotV2,
+    cutoff_ms: i64,
+) -> bool {
+    wall_snapshot_grade(snapshot, cutoff_ms, true)
+}
+
+fn current_qualified_wall(wall: &WallObservationV2, cutoff_ms: i64) -> bool {
+    // Legacy producers could leave a vanished candidate in Forming. State alone
+    // is not evidence of current visibility; a reappearance balances a disappearance.
+    wall.disappeared_count == wall.reappeared_count
+        && wall.current_quantity > 0.0
+        && wall
+            .book_presence
+            .as_ref()
+            .is_none_or(|p| p.visible && p.qualified_as_wall && p.observed_at_ms <= cutoff_ms)
+        && matches!(
+            wall.state,
+            WallLifecycleStateV2::Forming
+                | WallLifecycleStateV2::Standing
+                | WallLifecycleStateV2::Approached
+                | WallLifecycleStateV2::Executing
+                | WallLifecycleStateV2::Refilling
+        )
+}
+
+fn wall_records_complete(
+    snapshot: &LiquidityApiSnapshotV2,
+    cutoff_ms: i64,
+    current_view: bool,
+) -> bool {
+    snapshot.walls.iter().all(|wall| {
+        // An ignored residual cannot be selected or contribute interpretation
+        // counts. Keep a complete active wall on the SAME side: never manufacture
+        // a trained null-side encoding merely to bypass pending attribution.
+        let unrelated_pending_residual = current_view
+            && wall
+                .book_presence
+                .as_ref()
+                .is_some_and(|p| !p.qualified_as_wall && p.observed_at_ms <= cutoff_ms)
+            && matches!(
+                wall.interpretation,
+                WallInterpretationV2::Unresolved | WallInterpretationV2::Unclassified
+            )
+            && snapshot.walls.iter().any(|candidate| {
+                candidate.side == wall.side
+                    && !candidate.attribution_pending
+                    && current_qualified_wall(candidate, cutoff_ms)
+            });
+        wall.observed_at.timestamp_millis() <= cutoff_ms
+            && wall.sources_fresh
+            && wall.depth_sequence_continuous
+            && (!wall.attribution_pending || unrelated_pending_residual)
+    })
+}
+
+fn wall_snapshot_grade(
+    snapshot: &LiquidityApiSnapshotV2,
+    cutoff_ms: i64,
+    current_view: bool,
+) -> bool {
     const MAX_WALL_AGE_MS: i64 = 2_000;
     let generated_at_ms = snapshot.generated_at.timestamp_millis();
     let topology_at_ms = snapshot
@@ -242,12 +321,7 @@ pub fn wall_snapshot_is_training_grade(snapshot: &LiquidityApiSnapshotV2, cutoff
         ]
         .into_iter()
         .all(|age_ms| age_ms.is_some_and(|age| (0..=MAX_WALL_AGE_MS).contains(&age)))
-        && snapshot.walls.iter().all(|wall| {
-            wall.observed_at.timestamp_millis() <= cutoff_ms
-                && wall.sources_fresh
-                && wall.depth_sequence_continuous
-                && !wall.attribution_pending
-        })
+        && wall_records_complete(snapshot, cutoff_ms, current_view)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -265,6 +339,8 @@ pub struct DynamicWallFrameV1 {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DynamicWallSideV1 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub book_presence: Option<trading_core::liquidity_wall_v2::WallBookPresenceV1>,
     pub side: LiquiditySide,
     pub wall_id: String,
     pub visible_wall_count: usize,
@@ -294,7 +370,11 @@ pub struct DynamicWallSideV1 {
     pub response_efficiency_bps: f64,
 }
 
-fn wall_snapshot_is_causal_history(snapshot: &LiquidityApiSnapshotV2, cutoff_ms: i64) -> bool {
+fn wall_snapshot_is_causal_history(
+    snapshot: &LiquidityApiSnapshotV2,
+    cutoff_ms: i64,
+    current_view: bool,
+) -> bool {
     snapshot.schema_version == "liquidity_api_snapshot.v2"
         && snapshot.symbol == "BTCUSDT"
         && snapshot.generated_at.timestamp_millis() <= cutoff_ms
@@ -307,12 +387,7 @@ fn wall_snapshot_is_causal_history(snapshot: &LiquidityApiSnapshotV2, cutoff_ms:
         ]
         .into_iter()
         .all(|age_ms| age_ms.is_some_and(|age| (0..=2_000).contains(&age)))
-        && snapshot.walls.iter().all(|wall| {
-            wall.observed_at.timestamp_millis() <= cutoff_ms
-                && wall.sources_fresh
-                && wall.depth_sequence_continuous
-                && !wall.attribution_pending
-        })
+        && wall_records_complete(snapshot, cutoff_ms, current_view)
 }
 
 pub fn build_dynamic_wall_frame(
@@ -321,19 +396,38 @@ pub fn build_dynamic_wall_frame(
     cutoff_ms: i64,
     reference_price: f64,
 ) -> Option<DynamicWallFrameV1> {
+    build_wall_frame(snapshots, trades, cutoff_ms, reference_price, false)
+}
+
+pub(crate) fn build_current_qualified_wall_frame(
+    snapshots: &[LiquidityApiSnapshotV2],
+    trades: &[TradeEvent],
+    cutoff_ms: i64,
+    reference_price: f64,
+) -> Option<DynamicWallFrameV1> {
+    build_wall_frame(snapshots, trades, cutoff_ms, reference_price, true)
+}
+
+fn build_wall_frame(
+    snapshots: &[LiquidityApiSnapshotV2],
+    trades: &[TradeEvent],
+    cutoff_ms: i64,
+    reference_price: f64,
+    current_view: bool,
+) -> Option<DynamicWallFrameV1> {
     if !reference_price.is_finite() || reference_price <= 0.0 {
         return None;
     }
     let causal = snapshots
         .iter()
-        .filter(|snapshot| wall_snapshot_is_causal_history(snapshot, cutoff_ms))
+        .filter(|snapshot| wall_snapshot_is_causal_history(snapshot, cutoff_ms, current_view))
         .filter(|snapshot| snapshot.generated_at.timestamp_millis() >= cutoff_ms - 60_000)
         .collect::<Vec<_>>();
     let latest = causal
         .iter()
         .rev()
         .copied()
-        .find(|snapshot| wall_snapshot_is_training_grade(snapshot, cutoff_ms))?;
+        .find(|snapshot| wall_snapshot_grade(snapshot, cutoff_ms, current_view))?;
     let latest_ms = latest.generated_at.timestamp_millis();
     let first_ms = causal.first().map_or(latest_ms, |snapshot| {
         snapshot.generated_at.timestamp_millis()
@@ -389,16 +483,7 @@ fn build_dynamic_wall_side(
         .iter()
         .filter(|wall| wall.side == side)
         .collect::<Vec<_>>();
-    let is_active = |wall: &WallObservationV2| {
-        matches!(
-            wall.state,
-            WallLifecycleStateV2::Forming
-                | WallLifecycleStateV2::Standing
-                | WallLifecycleStateV2::Approached
-                | WallLifecycleStateV2::Executing
-                | WallLifecycleStateV2::Refilling
-        )
-    };
+    let is_active = |wall: &WallObservationV2| current_qualified_wall(wall, cutoff_ms);
     let current = walls
         .iter()
         .copied()
@@ -483,6 +568,7 @@ fn build_dynamic_wall_side(
             .count()
     };
     Some(DynamicWallSideV1 {
+        book_presence: current.book_presence.clone(),
         side,
         wall_id: current.wall_id.clone(),
         visible_wall_count: walls.iter().filter(|wall| is_active(wall)).count(),
@@ -747,6 +833,10 @@ pub(crate) mod tests {
 
     pub(crate) fn wall_snapshot(generated_at_ms: i64) -> LiquidityApiSnapshotV2 {
         LiquidityApiSnapshotV2 {
+            trade_input: None,
+            aggregate_depth: None,
+            adaptive_depth: None,
+            near_book: None,
             schema_version: "liquidity_api_snapshot.v2".into(),
             generated_at: Utc.timestamp_millis_opt(generated_at_ms).single().unwrap(),
             symbol: "BTCUSDT".into(),
@@ -777,6 +867,32 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn physically_present_subthreshold_wall_is_not_a_frozen_expert_candidate() {
+        let mut snapshot = wall_snapshot(10_000);
+        let mut order = wall(
+            10_000,
+            LiquiditySide::Below,
+            99.99,
+            1.0,
+            100.0,
+            100.0,
+            0.0,
+            0.0,
+            0.0,
+        );
+        order.book_presence = Some(trading_core::liquidity_wall_v2::WallBookPresenceV1 {
+            observed_at_ms: 10_000,
+            depth_update_id: 7,
+            visible: true,
+            qualified_as_wall: false,
+        });
+        snapshot.walls.push(order);
+        let frame =
+            build_dynamic_wall_frame(&[snapshot.clone(), snapshot], &[], 10_000, 100.0).unwrap();
+        assert_eq!(frame.bid.unwrap().visible_wall_count, 0);
+    }
+
     pub(crate) fn wall(
         observed_at_ms: i64,
         side: LiquiditySide,
@@ -789,6 +905,7 @@ pub(crate) mod tests {
         refilled_quantity: f64,
     ) -> WallObservationV2 {
         WallObservationV2 {
+            book_presence: None,
             wall_id: "wall-1".into(),
             observed_at: Utc.timestamp_millis_opt(observed_at_ms).single().unwrap(),
             side,
@@ -834,6 +951,41 @@ pub(crate) mod tests {
             depth_sequence_continuous: true,
             config_hash: "wall-config".into(),
         }
+    }
+
+    #[test]
+    fn dynamic_wall_does_not_count_disappeared_legacy_forming_wall_as_active() {
+        let cutoff = 720_000;
+        let mut snapshot = wall_snapshot(cutoff - 100);
+        let mut gone = wall(
+            cutoff - 100,
+            LiquiditySide::Above,
+            100.5,
+            0.01,
+            50.0,
+            100.0,
+            0.0,
+            50.0,
+            0.0,
+        );
+        gone.state = WallLifecycleStateV2::Forming;
+        gone.consecutive_updates = 1;
+        gone.disappeared_count = 1;
+        snapshot.walls.push(gone.clone());
+        let frame = build_dynamic_wall_frame(&[snapshot.clone()], &[], cutoff, 100.0).unwrap();
+        assert_eq!(frame.ask.unwrap().visible_wall_count, 0);
+
+        let mut live = gone.clone();
+        live.wall_id = "current-wall".into();
+        live.disappeared_count = 0;
+        live.current_distance_bps = 5.0;
+        snapshot.walls.push(live);
+        let frame = build_dynamic_wall_frame(&[snapshot.clone()], &[], cutoff, 100.0).unwrap();
+        assert_eq!(frame.ask.unwrap().wall_id, "current-wall");
+
+        snapshot.walls[0].reappeared_count = 1;
+        let frame = build_dynamic_wall_frame(&[snapshot], &[], cutoff, 100.0).unwrap();
+        assert_eq!(frame.ask.unwrap().wall_id, gone.wall_id);
     }
 
     #[test]
@@ -1066,6 +1218,7 @@ pub(crate) mod tests {
     #[test]
     fn cli_progress_refreshes_when_counts_change_without_status_change() {
         let prior = ProgressSnapshot {
+            collection: None,
             status: "COLLECTING".into(),
             observations: 0,
             settlements: 0,
@@ -1082,6 +1235,7 @@ pub(crate) mod tests {
             failed_retest: None,
         };
         let current = ProgressSnapshot {
+            collection: None,
             status: "COLLECTING".into(),
             observations: 1,
             settlements: 0,
@@ -1104,6 +1258,7 @@ pub(crate) mod tests {
     #[test]
     fn noninteractive_progress_ignores_animation_and_countdown_ticks() {
         let prior = ProgressSnapshot {
+            collection: None,
             status: "WAITING_FOR_FULL_GRADE".into(),
             observations: 10,
             settlements: 9,
@@ -1151,6 +1306,7 @@ pub(crate) mod tests {
     #[test]
     fn cli_progress_separates_history_and_live_without_terminal_control_codes() {
         let progress = ProgressSnapshot {
+            collection: None,
             status: "COLLECTING".into(),
             observations: 211,
             settlements: 209,
@@ -1203,6 +1359,7 @@ pub(crate) mod tests {
     #[test]
     fn cli_progress_restores_multilane_sample_bars_without_gate_noise() {
         let progress = ProgressSnapshot {
+            collection: None,
             status: "WAITING_FOR_FULL_GRADE".into(),
             observations: 211,
             settlements: 209,
@@ -1252,6 +1409,7 @@ pub(crate) mod tests {
     #[test]
     fn cli_progress_caps_sample_target_without_hiding_actual_counts() {
         let zero = progress_line(&ProgressSnapshot {
+            collection: None,
             status: "WARMING_UP".into(),
             observations: 0,
             settlements: 0,
@@ -1273,6 +1431,7 @@ pub(crate) mod tests {
         );
 
         let beyond_target = progress_line(&ProgressSnapshot {
+            collection: None,
             status: "COLLECTING".into(),
             observations: 1_205,
             settlements: 1_204,
@@ -1314,6 +1473,7 @@ pub(crate) mod tests {
     #[test]
     fn interactive_progress_replaces_the_existing_multiline_block() {
         let progress = ProgressSnapshot {
+            collection: None,
             status: "COLLECTING".into(),
             observations: 211,
             settlements: 209,
@@ -1341,6 +1501,7 @@ pub(crate) mod tests {
     #[test]
     fn interactive_progress_clears_every_rendered_line_with_history() {
         let progress = ProgressSnapshot {
+            collection: None,
             status: "COLLECTING".into(),
             observations: 211,
             settlements: 209,

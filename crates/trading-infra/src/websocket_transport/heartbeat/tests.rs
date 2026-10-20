@@ -12,6 +12,51 @@ use tokio_tungstenite::tungstenite::protocol::Role;
 
 use super::*;
 
+#[tokio::test(start_paused = true)]
+async fn read_progress_reports_blocked_durable_queue_without_dropping_frames() {
+    let (mut socket, mut peer, events) = pair_with_settings(
+        HeartbeatSettings {
+            message_queue_capacity: 1,
+            receive_queue_policy: ReceiveQueuePolicy::Backpressure,
+            ..Default::default()
+        },
+        4096,
+    )
+    .await;
+    for id in 0..2 {
+        peer.send(Message::Text(format!("blocked-{id}").into()))
+            .await
+            .unwrap();
+    }
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    advance(Duration::from_secs(2)).await;
+    tokio::task::yield_now().await;
+    assert!(
+        events.lock().unwrap().iter().any(|event| matches!(event,
+        WebSocketTransportEvent::ReadProgress { backpressure_active: true,
+            business_frames: 2, queue_capacity: 1, backpressure_count: 1,
+            backpressure_current_us, .. } if *backpressure_current_us >= 1_000_000)),
+        "missing blocked-queue evidence"
+    );
+    for id in 0..2 {
+        assert_eq!(
+            socket.next_message().await.unwrap().unwrap().message,
+            Message::Text(format!("blocked-{id}").into())
+        );
+    }
+    advance(Duration::from_secs(2)).await;
+    tokio::task::yield_now().await;
+    assert!(
+        events.lock().unwrap().iter().any(|event| matches!(event,
+        WebSocketTransportEvent::ReadProgress { backpressure_active: false,
+            backpressure_count: 1, backpressure_current_us: 0,
+            backpressure_total_us, .. } if *backpressure_total_us >= 1_000_000)),
+        "completed backpressure must remain auditable"
+    );
+}
+
 async fn pair(
     capacity: usize,
     bytes: usize,

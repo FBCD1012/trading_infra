@@ -209,11 +209,9 @@ mod tests {
             .expect("long group");
         assert_eq!(trade.trade_samples, 2);
         assert_eq!(trade.win_rate, Some(0.5));
-        assert!(
-            trade
-                .expectancy_r
-                .is_some_and(|value| (value + 0.1).abs() < 1e-12)
-        );
+        assert!(trade
+            .expectancy_r
+            .is_some_and(|value| (value + 0.1).abs() < 1e-12));
         let watch = report
             .groups
             .iter()

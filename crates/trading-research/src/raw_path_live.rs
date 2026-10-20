@@ -1,10 +1,10 @@
 //! Standalone prospective frozen RAW Path inference. No training or trading.
 use crate::{
     fixed_joint_model::FrozenPath,
-    fixed_joint_oos::{DEADLINE_MS, GRACE_MS, MAXIMUM_POINT_TRADE_AGE_MS, WINDOW_MS, merge_trades},
+    fixed_joint_oos::{merge_trades, DEADLINE_MS, GRACE_MS, MAXIMUM_POINT_TRADE_AGE_MS, WINDOW_MS},
     ten_minute_path_risk_v2::project_non_crossing_quantiles,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -16,10 +16,10 @@ use std::{
 use trading_core::{
     liquidity_service::AggTradeSnapshot,
     path_structure_raw_v2::{
-        PATH_STRUCTURE_RAW_COLLECTOR_PROTOCOL_V3, PATH_STRUCTURE_RAW_SCHEMA_V2,
         PathStructureRawObservationV2 as Observation, PathStructureRawTrajectoryPointV2 as Point,
+        PATH_STRUCTURE_RAW_COLLECTOR_PROTOCOL_V3, PATH_STRUCTURE_RAW_SCHEMA_V2,
     },
-    raw_path_features::{FEATURE_NAMES, prefix_features},
+    raw_path_features::{prefix_features, FEATURE_NAMES},
 };
 use trading_infra::{path_structure_sources::PathStructureLiquidityFacts, storage::atomic_json};
 

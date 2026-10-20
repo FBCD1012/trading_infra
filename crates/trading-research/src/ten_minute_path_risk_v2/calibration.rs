@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    PathRiskV2Phase, PhaseVolatilityRegimeBoundariesV1, VolatilityRegimeV1,
-    project_non_crossing_quantiles,
+    project_non_crossing_quantiles, PathRiskV2Phase, PhaseVolatilityRegimeBoundariesV1,
+    VolatilityRegimeV1,
 };
 
 const QUANTILES: [f64; 3] = [0.5, 0.8, 0.95];

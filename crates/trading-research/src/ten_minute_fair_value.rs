@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use serde::{Deserialize, Serialize};
 use trading_core::bootstrap::iid_mean_ci_xorshift as bootstrap_event_mean_ci;
-pub use trading_core::logistic_training::LogisticTrainingConfig as GamTrainingConfig;
 use trading_core::logistic_training::fit_weighted_logistic;
+pub use trading_core::logistic_training::LogisticTrainingConfig as GamTrainingConfig;
 use trading_core::probability_metrics::binary_log_loss;
 use trading_core::stable_hash::fnv1a64_hex;
 
@@ -15,9 +15,9 @@ use crate::ten_minute_candidates::{
 use trading_core::{
     event_contract::{EventContractPayoff, EventOutcome},
     ten_minute_fair_value::{
-        FAIR_MODEL_SCHEMA_VERSION, FairModelTrainingSummary, FrozenGamFeature,
-        FrozenTenMinuteFairModel, encode_model_input, predict_fair_probability, sigmoid,
-        structural_up_probability_from_z,
+        encode_model_input, predict_fair_probability, sigmoid, structural_up_probability_from_z,
+        FairModelTrainingSummary, FrozenGamFeature, FrozenTenMinuteFairModel,
+        FAIR_MODEL_SCHEMA_VERSION,
     },
     ten_minute_model::{TenMinuteModelFeature, TenMinuteModelInput, TenMinuteModelValue},
 };
@@ -793,7 +793,7 @@ fn stable_hash(value: &str) -> String {
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::{OofPrediction, fit_platt};
+    use super::{fit_platt, OofPrediction};
 
     use crate::{
         ten_minute_candidates::{
@@ -801,14 +801,14 @@ mod tests {
             features::{CandidateFeature, CandidateObservation, FeatureValue},
         },
         ten_minute_fair_value::{
-            FairModelValidationSample, FairModelValidationState, GamTrainingConfig,
-            TenMinuteTrainingRow, evaluate_model_validation, event_group_weights,
-            expanding_event_folds, observe_future_model_validation, train_fair_model,
+            evaluate_model_validation, event_group_weights, expanding_event_folds,
+            observe_future_model_validation, train_fair_model, FairModelValidationSample,
+            FairModelValidationState, GamTrainingConfig, TenMinuteTrainingRow,
         },
     };
     use trading_core::{
         ten_minute_fair_value::{
-            FairModelTrainingSummary, FrozenTenMinuteFairModel, predict_fair_probability,
+            predict_fair_probability, FairModelTrainingSummary, FrozenTenMinuteFairModel,
         },
         ten_minute_model::{TenMinuteModelFeature, TenMinuteModelInput, TenMinuteModelValue},
     };
@@ -981,12 +981,10 @@ mod tests {
         assert!(summary.fair_brier < summary.raw_brier);
         assert!(summary.fair_log_loss < summary.raw_log_loss);
         assert!(!summary.shadow_actionable);
-        assert!(
-            summary
-                .blockers
-                .iter()
-                .any(|blocker| blocker.contains("expectancy"))
-        );
+        assert!(summary
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("expectancy")));
     }
 
     #[test]

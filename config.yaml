@@ -384,6 +384,8 @@ wall_v2:
   vacuum_min_span_local_medians: 6.0
   vacuum_min_persistent_snapshots: 3
   minimum_local_median_multiple: 4.0
+  # Legacy lifecycle/expert compatibility only. V3 candidate admission records
+  # absolute OR local prominence and adjacent bands without this side-share veto.
   minimum_side_notional_share: 0.01
   minimum_notional_usdt: 100000
   minimum_candidate_updates: 3

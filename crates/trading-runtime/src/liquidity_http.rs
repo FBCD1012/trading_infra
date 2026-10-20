@@ -19,6 +19,8 @@ use trading_core::{
 };
 use trading_infra::observability::current_process_identity;
 
+const CONTINUOUS_DEPTH_CAPABILITY: &str = "continuous-local-clock-v1";
+
 pub trait LiquidityServiceHandle: Clone + Send + Sync + 'static {
     fn latest_snapshot(&self) -> LiquidityApiSnapshotV1;
     fn health(&self) -> LiquidityServiceHealthV1;
@@ -156,21 +158,28 @@ where
         phase = "http_delivery",
         "liquidity snapshot delivered to path consumer"
     );
-    let mut response_headers = HeaderMap::new();
-    if let Some(source_session_id) = source_session_id
-        && let Ok(value) = HeaderValue::from_str(source_session_id)
-    {
-        response_headers.insert("x-trading-source-session-id", value);
-    }
-    if let Some(source_run_id) = source_run_id
-        && let Ok(value) = HeaderValue::from_str(source_run_id)
-    {
-        response_headers.insert("x-trading-source-run-id", value);
-    }
+    let mut response_headers = source_identity_headers(source_identity.as_ref());
     if let Ok(value) = HeaderValue::from_str(&source_event_id) {
         response_headers.insert("x-trading-source-event-id", value);
     }
     (response_headers, Json(snapshot))
+}
+
+fn source_identity_headers(
+    identity: Option<&trading_infra::observability::ProcessIdentity>,
+) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    if let Some(identity) = identity
+        && let Ok(value) = HeaderValue::from_str(&identity.session_id)
+    {
+        headers.insert("x-trading-source-session-id", value);
+    }
+    if let Some(identity) = identity
+        && let Ok(value) = HeaderValue::from_str(&identity.run_id)
+    {
+        headers.insert("x-trading-source-run-id", value);
+    }
+    headers
 }
 
 async fn health<H>(State(state): State<HttpState<H>>) -> Json<LiquidityServiceHealthV1>
@@ -180,11 +189,18 @@ where
     Json(state.handle.health())
 }
 
-async fn snapshot_v2<H>(State(state): State<HttpState<H>>) -> Json<LiquidityApiSnapshotV2>
+async fn snapshot_v2<H>(State(state): State<HttpState<H>>) -> impl IntoResponse
 where
     H: LiquidityServiceHandle,
 {
-    Json(state.handle.latest_wall_v2_snapshot())
+    // Keep the wall instance ID in the body unchanged. The headers identify
+    // the producer, exactly as they do for the V1 trade snapshot.
+    let mut headers = source_identity_headers(current_process_identity().as_ref());
+    headers.insert(
+        "x-trading-depth-capability",
+        HeaderValue::from_static(CONTINUOUS_DEPTH_CAPABILITY),
+    );
+    (headers, Json(state.handle.latest_wall_v2_snapshot()))
 }
 
 async fn health_v2<H>(State(state): State<HttpState<H>>) -> Json<LiquidityHealthV2>

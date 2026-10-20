@@ -1,6 +1,6 @@
 use super::*;
 use trading_core::bootstrap::contiguous_block_mean_ci_xorshift;
-use trading_infra::storage::managed_csv::{AppendDurability, append_preformatted_rows};
+use trading_infra::storage::managed_csv::{append_preformatted_rows, AppendDurability};
 
 pub(super) fn load_m3_v3_calibration_artifact(
     candidate_dir: &Path,

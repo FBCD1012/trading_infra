@@ -4,7 +4,11 @@ use std::{
     io::{BufReader, Read, Write},
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
 };
 
@@ -13,7 +17,7 @@ use chrono::{Datelike, TimeZone, Timelike, Utc};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use xz2::{read::XzDecoder, write::XzEncoder};
+use xz2::read::{XzDecoder, XzEncoder};
 
 use crate::liquidity_wall_topology_v2::CompactWallTopologyV2;
 use crate::liquidity_wall_topology_v2::{TopologyDerivationContextV2, WallTopologyObservation};
@@ -26,6 +30,153 @@ const HOUR_MS: i64 = 3_600_000;
 const COMPACT_TOPOLOGY_FRAME_MAGIC: &[u8; 8] = b"WTV2FRM1";
 const COMPACT_TOPOLOGY_FRAME_HEADER_LEN: usize = 8 + 4 + 4 + 32;
 const MAX_COMPACT_TOPOLOGY_RECORD_BYTES: usize = 64 * 1024 * 1024;
+
+/// One-way request, separate from the FIFO being drained. Never cancels staging writes.
+#[derive(Clone, Debug, Default)]
+struct ArchiveControl {
+    checkpoint_requested: Arc<AtomicBool>,
+    #[cfg(test)]
+    cancel_after: Arc<Mutex<Option<(&'static str, usize)>>>,
+    #[cfg(test)]
+    pause: Arc<Mutex<Option<ArchivePause>>>,
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+struct ArchivePause {
+    phase: &'static str,
+    remaining: usize,
+    entered: mpsc::SyncSender<()>,
+    resume: mpsc::Receiver<()>,
+}
+
+impl ArchiveControl {
+    fn request_checkpoint(&self) {
+        self.checkpoint_requested.store(true, Ordering::Release);
+    }
+
+    fn check(&self, phase: &'static str) -> anyhow::Result<()> {
+        #[cfg(test)]
+        {
+            let pause = {
+                let mut slot = self.pause.lock().unwrap();
+                if let Some(pause) = slot.as_mut().filter(|pause| pause.phase == phase) {
+                    pause.remaining = pause.remaining.saturating_sub(1);
+                }
+                if slot
+                    .as_ref()
+                    .is_some_and(|pause| pause.phase == phase && pause.remaining == 0)
+                {
+                    slot.take()
+                } else {
+                    None
+                }
+            };
+            if let Some(pause) = pause {
+                pause.entered.send(()).unwrap();
+                pause.resume.recv().unwrap();
+            }
+        }
+        #[cfg(test)]
+        if let Some((at, remaining)) = self.cancel_after.lock().unwrap().as_mut() {
+            if *at == phase {
+                *remaining = remaining.saturating_sub(1);
+                if *remaining == 0 {
+                    self.request_checkpoint();
+                }
+            }
+        }
+        if self.checkpoint_requested.load(Ordering::Acquire) {
+            return Err(ArchiveDeferred(phase).into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct ArchiveDeferred(&'static str);
+impl std::fmt::Display for ArchiveDeferred {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "wall archive deferred at {} for checkpoint shutdown",
+            self.0
+        )
+    }
+}
+impl std::error::Error for ArchiveDeferred {}
+
+fn archive_was_deferred(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause.is::<ArchiveDeferred>()
+            || cause
+                .downcast_ref::<std::io::Error>()
+                .and_then(|e| e.get_ref())
+                .is_some_and(|e| e.is::<ArchiveDeferred>())
+    })
+}
+
+/// Reader encoders drop their state without finishing an abandoned stream.
+/// Writer encoders may finish compression in Drop, defeating cancellation.
+struct ArchiveReader<'a, R> {
+    inner: R,
+    control: &'a ArchiveControl,
+    phase: &'static str,
+}
+impl<R: Read> Read for ArchiveReader<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.control
+            .check(self.phase)
+            .map_err(|_| std::io::Error::other(ArchiveDeferred(self.phase)))?;
+        let limit = buffer.len().min(64 * 1024);
+        self.inner.read(&mut buffer[..limit])
+    }
+}
+
+fn archive_copy(
+    mut input: impl Read,
+    mut output: impl Write,
+    control: &ArchiveControl,
+    phase: &'static str,
+) -> anyhow::Result<()> {
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        control.check(phase)?;
+        let size = input.read(&mut buffer)?;
+        if size == 0 {
+            return Ok(());
+        }
+        output.write_all(&buffer[..size])?;
+    }
+}
+
+fn archive_read(
+    path: &Path,
+    control: &ArchiveControl,
+    phase: &'static str,
+) -> anyhow::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    archive_copy(File::open(path)?, &mut bytes, control, phase)?;
+    Ok(bytes)
+}
+
+fn archive_hash(bytes: &[u8], control: &ArchiveControl) -> anyhow::Result<String> {
+    let mut hash = Sha256::new();
+    for chunk in bytes.chunks(64 * 1024) {
+        control.check("hash")?;
+        hash.update(chunk);
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+struct ArchiveTemps(Vec<PathBuf>);
+impl Drop for ArchiveTemps {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
 
 /// Appendable per-record compression used only by wall-topology V2 staging.
 /// Each frame is independently verifiable so an interrupted final write can
@@ -371,6 +522,9 @@ pub struct LiquidityWallRecorderStatsV2 {
     pub topology_logical_bytes_published: u64,
     pub topology_compressed_bytes_published: u64,
     pub lifecycle_rows_written: u64,
+    /// Durable staging rows awaiting archive publication on the next startup.
+    pub topology_rows_checkpointed: u64,
+    pub lifecycle_rows_checkpointed: u64,
     pub rows_paused_low_disk: u64,
     pub rows_dropped_full: u64,
     pub persistence_paused_low_disk: bool,
@@ -415,6 +569,7 @@ enum RecorderCommandV2 {
         payload: serde_json::Value,
     },
     Shutdown,
+    ShutdownCheckpoint,
 }
 
 #[derive(Clone, Copy)]
@@ -428,6 +583,7 @@ pub struct LiquidityWallRecorderV2 {
     sender: mpsc::SyncSender<RecorderCommandV2>,
     stats: Arc<Mutex<LiquidityWallRecorderStatsV2>>,
     worker: Option<thread::JoinHandle<anyhow::Result<()>>>,
+    archive_control: ArchiveControl,
 }
 
 impl LiquidityWallRecorderV2 {
@@ -477,6 +633,8 @@ impl LiquidityWallRecorderV2 {
         let (sender, receiver) = mpsc::sync_channel(config.channel_capacity);
         let stats = Arc::new(Mutex::new(LiquidityWallRecorderStatsV2::default()));
         let worker_stats = Arc::clone(&stats);
+        let archive_control = ArchiveControl::default();
+        let worker_control = archive_control.clone();
         let worker = thread::Builder::new()
             .name("liquidity-wall-v2-recorder".into())
             .spawn(move || {
@@ -485,12 +643,19 @@ impl LiquidityWallRecorderV2 {
                     .expect("wall recorder stats")
                     .worker_running = true;
                 let _liveness = RecorderWorkerLivenessV2(Arc::clone(&worker_stats));
-                run_recorder(config, receiver, Arc::clone(&worker_stats), probe)
+                run_recorder(
+                    config,
+                    receiver,
+                    Arc::clone(&worker_stats),
+                    probe,
+                    worker_control,
+                )
             })?;
         Ok(Self {
             sender,
             stats,
             worker: Some(worker),
+            archive_control,
         })
     }
 
@@ -550,15 +715,30 @@ impl LiquidityWallRecorderV2 {
         }
     }
 
-    pub fn shutdown(mut self) -> anyhow::Result<LiquidityWallRecorderStatsV2> {
-        self.sender
-            .send(RecorderCommandV2::Shutdown)
-            .context("stop liquidity wall V2 recorder")?;
+    pub fn shutdown(self) -> anyhow::Result<LiquidityWallRecorderStatsV2> {
+        self.stop(RecorderCommandV2::Shutdown)
+    }
+
+    /// Drain all admitted commands and sync recoverable staging, without a new
+    /// full-hour compression/verification pass. The next run's existing startup
+    /// recovery publishes these partitions; they are NOT published archives yet.
+    pub fn shutdown_checkpoint(self) -> anyhow::Result<LiquidityWallRecorderStatsV2> {
+        self.stop(RecorderCommandV2::ShutdownCheckpoint)
+    }
+
+    fn stop(mut self, command: RecorderCommandV2) -> anyhow::Result<LiquidityWallRecorderStatsV2> {
+        if matches!(command, RecorderCommandV2::ShutdownCheckpoint) {
+            // Must precede send: the queue itself may be full behind compression.
+            self.archive_control.request_checkpoint();
+        }
+        let sent = self.sender.send(command);
+        // Always join, including when the worker failed before receiving stop.
         if let Some(worker) = self.worker.take() {
             worker
                 .join()
                 .map_err(|_| anyhow::anyhow!("liquidity wall V2 recorder panicked"))??;
         }
+        sent.context("stop liquidity wall V2 recorder")?;
         Ok(self.stats())
     }
 }
@@ -578,6 +758,7 @@ fn run_recorder(
     receiver: mpsc::Receiver<RecorderCommandV2>,
     stats: Arc<Mutex<LiquidityWallRecorderStatsV2>>,
     probe: AvailableSpaceProbeV2,
+    archive_control: ArchiveControl,
 ) -> anyhow::Result<()> {
     let mut topology_writer = CompactTopologyPartitionWriterV2::open(
         &config.permanent_archive_root,
@@ -596,9 +777,16 @@ fn run_recorder(
         config.minimum_free_disk_gib,
     )?;
     let minimum_bytes = config.minimum_free_disk_gib.saturating_mul(GIB);
+    topology_writer.archive_control = archive_control.clone();
+    lifecycle_writer.archive_control = archive_control;
 
+    let mut checkpoint_only = false;
     while let Ok(command) = receiver.recv() {
-        if matches!(command, RecorderCommandV2::Shutdown) {
+        if matches!(
+            command,
+            RecorderCommandV2::Shutdown | RecorderCommandV2::ShutdownCheckpoint
+        ) {
+            checkpoint_only = matches!(command, RecorderCommandV2::ShutdownCheckpoint);
             break;
         }
         let available = match probe {
@@ -692,11 +880,20 @@ fn run_recorder(
                     .expect("wall recorder stats")
                     .lifecycle_rows_written += 1;
             }),
-            RecorderCommandV2::Shutdown => unreachable!(),
+            RecorderCommandV2::Shutdown | RecorderCommandV2::ShutdownCheckpoint => unreachable!(),
         };
         if let Err(error) = result {
             stats.lock().expect("wall recorder stats").last_error = Some(format!("{error:#}"));
         }
+    }
+    if checkpoint_only {
+        // Attempt both even if one fails: each writer owns independent evidence.
+        let topology = topology_writer.checkpoint();
+        let lifecycle = lifecycle_writer.checkpoint();
+        let mut current = stats.lock().expect("wall recorder stats");
+        current.topology_rows_checkpointed = topology.context("checkpoint wall topology")?;
+        current.lifecycle_rows_checkpointed = lifecycle.context("checkpoint wall lifecycle")?;
+        return Ok(());
     }
     let topology_result = topology_writer.shutdown();
     let lifecycle_result = lifecycle_writer.shutdown();
@@ -821,6 +1018,9 @@ pub struct CompactTopologyPartitionWriterV2 {
     config_hash: String,
     minimum_free_bytes: u64,
     active: Option<ActiveCompactTopologyPartitionV2>,
+    archive_control: ArchiveControl,
+    deferred_rows: u64,
+    deferred_checkpoints: Vec<PathBuf>,
 }
 
 impl CompactTopologyPartitionWriterV2 {
@@ -838,6 +1038,9 @@ impl CompactTopologyPartitionWriterV2 {
             config_hash: config_hash.into(),
             minimum_free_bytes: minimum_free_disk_gib.saturating_mul(GIB),
             active: None,
+            archive_control: ArchiveControl::default(),
+            deferred_rows: 0,
+            deferred_checkpoints: Vec::new(),
         };
         ensure!(
             !writer.symbol.trim().is_empty(),
@@ -929,6 +1132,18 @@ impl CompactTopologyPartitionWriterV2 {
         self.finalize_active()
     }
 
+    fn checkpoint(&self) -> anyhow::Result<u64> {
+        for path in &self.deferred_checkpoints {
+            sync_staging_checkpoint(path)?;
+        }
+        let Some(active) = &self.active else {
+            return Ok(self.deferred_rows);
+        };
+        sync_staging_checkpoint(&active.staging.path)?;
+        sync_staging_checkpoint(&compact_staging_metadata_path(&active.staging.path)?)?;
+        Ok(self.deferred_rows + active.row_count)
+    }
+
     fn open_active(&self, hour_start_ms: i64) -> anyhow::Result<ActiveCompactTopologyPartitionV2> {
         let (staging_path, data_path, manifest_path) = self.partition_paths(hour_start_ms)?;
         let metadata_path = compact_staging_metadata_path(&staging_path)?;
@@ -1012,6 +1227,31 @@ impl CompactTopologyPartitionWriterV2 {
         let Some(active) = self.active.take() else {
             return Ok(None);
         };
+        let result = self.publish_active(&active);
+        match result {
+            Err(error) if archive_was_deferred(&error) => {
+                // Keep all deferred targets until final checkpoint. A failed old-hour
+                // sync must not reject the already-admitted row that rolls the hour.
+                self.deferred_checkpoints.push(active.staging.path.clone());
+                self.deferred_checkpoints
+                    .push(compact_staging_metadata_path(&active.staging.path)?);
+                self.deferred_rows += active.row_count;
+                tracing::info!(module = "liquidity-shutdown", event_code = "wall.archive.deferred", stream = "wall_topology", hour_start_ms = active.hour_start_ms, rows = active.row_count, reason = %error, "Unpublished staging retained; final checkpoint pending");
+                Ok(None)
+            }
+            Err(error) => {
+                self.active = Some(active);
+                Err(error)
+            }
+            result => result,
+        }
+    }
+
+    fn publish_active(
+        &self,
+        active: &ActiveCompactTopologyPartitionV2,
+    ) -> anyhow::Result<Option<WallTopologyPartitionManifestV2>> {
+        self.archive_control.check("start")?;
         if active.row_count == 0 {
             fs::remove_file(&active.staging.path)?;
             remove_if_exists(&compact_staging_metadata_path(&active.staging.path)?)?;
@@ -1033,11 +1273,13 @@ impl CompactTopologyPartitionWriterV2 {
             ".wall-topology-logical-{}.tmp",
             Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        let mut temporary = ArchiveTemps(vec![logical_temp.clone()]);
         let mut logical_file = File::create(&logical_temp)?;
         logical_file.write_all(b"WTV2HOUR")?;
         let row_count = u32::try_from(active.row_count).context("too many topology rows")?;
         logical_file.write_all(&row_count.to_le_bytes())?;
         active.staging.for_each_record(|record| {
+            self.archive_control.check("logical")?;
             let row: CompactWallTopologyV2 = serde_json::from_slice(record)?;
             let binary = row.encode_binary()?;
             let len = u32::try_from(binary.len()).context("topology binary record too large")?;
@@ -1048,18 +1290,28 @@ impl CompactTopologyPartitionWriterV2 {
         logical_file.flush()?;
         logical_file.sync_all()?;
         let logical_bytes = fs::metadata(&logical_temp)?.len();
-        let logical_sha256 = sha256_file(&logical_temp)?;
+        let logical_sha256 = archive_hash_file(&logical_temp, &self.archive_control)?;
         let data_temp = parent.join(format!(
             ".wall-topology-data-{}.tmp",
             Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
-        let mut logical_reader = BufReader::new(File::open(&logical_temp)?);
-        let mut encoder = XzEncoder::new(File::create(&data_temp)?, 9);
-        std::io::copy(&mut logical_reader, &mut encoder)?;
-        let compressed_file = encoder.finish()?;
+        temporary.0.push(data_temp.clone());
+        let logical_reader = ArchiveReader {
+            inner: File::open(&logical_temp)?,
+            control: &self.archive_control,
+            phase: "compress_input",
+        };
+        let mut encoder = XzEncoder::new(logical_reader, 9);
+        let mut compressed_file = File::create(&data_temp)?;
+        archive_copy(
+            &mut encoder,
+            &mut compressed_file,
+            &self.archive_control,
+            "compress",
+        )?;
         compressed_file.sync_all()?;
         let compressed_bytes = fs::metadata(&data_temp)?.len();
-        let compressed_sha256 = sha256_file(&data_temp)?;
+        let compressed_sha256 = archive_hash_file(&data_temp, &self.archive_control)?;
         let manifest = WallTopologyPartitionManifestV2 {
             schema_version: "wall_topology_partition_manifest.v2".into(),
             storage_schema_version: "wall_topology.v2".into(),
@@ -1090,8 +1342,14 @@ impl CompactTopologyPartitionWriterV2 {
             ".wall-topology-{}.manifest.tmp",
             Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
+        temporary.0.push(manifest_temp.clone());
         fs::write(&manifest_temp, serde_json::to_vec_pretty(&manifest)?)?;
         File::open(&manifest_temp)?.sync_all()?;
+        // Verify while still private. Once commit starts, finish the short rename/sync
+        // sequence even if cancellation arrives; never abandon a half publication.
+        let (published, _) =
+            verify_compact_topology_partition(&data_temp, &manifest_temp, &self.archive_control)?;
+        self.archive_control.check("publish")?;
         fs::rename(&data_temp, &data_path)?;
         File::open(parent)?.sync_all()?;
         fs::rename(&manifest_temp, &manifest_path)?;
@@ -1099,8 +1357,6 @@ impl CompactTopologyPartitionWriterV2 {
         fs::remove_file(&active.staging.path)?;
         fs::remove_file(&logical_temp)?;
         remove_if_exists(&compact_staging_metadata_path(&active.staging.path)?)?;
-        let (published, _) =
-            load_and_verify_compact_topology_partition(&data_path, &manifest_path)?;
         Ok(Some(published))
     }
 
@@ -1137,6 +1393,15 @@ fn compact_staging_metadata_path(staging_path: &Path) -> anyhow::Result<PathBuf>
         .and_then(|name| name.to_str())
         .context("compact topology staging path has no UTF-8 filename")?;
     Ok(staging_path.with_file_name(format!("{file_name}.meta.json")))
+}
+
+fn sync_staging_checkpoint(path: &Path) -> anyhow::Result<()> {
+    File::open(path)
+        .with_context(|| format!("open checkpoint {}", path.display()))?
+        .sync_all()
+        .with_context(|| format!("sync checkpoint {}", path.display()))?;
+    File::open(path.parent().context("checkpoint path has no parent")?)?.sync_all()?;
+    Ok(())
 }
 
 fn atomic_write_json(path: &Path, value: &impl Serialize) -> anyhow::Result<()> {
@@ -1205,6 +1470,15 @@ pub fn load_and_verify_compact_topology_partition(
     data_path: &Path,
     manifest_path: &Path,
 ) -> anyhow::Result<(WallTopologyPartitionManifestV2, Vec<CompactWallTopologyV2>)> {
+    verify_compact_topology_partition(data_path, manifest_path, &ArchiveControl::default())
+}
+
+fn verify_compact_topology_partition(
+    data_path: &Path,
+    manifest_path: &Path,
+    control: &ArchiveControl,
+) -> anyhow::Result<(WallTopologyPartitionManifestV2, Vec<CompactWallTopologyV2>)> {
+    control.check("verify")?;
     let manifest: WallTopologyPartitionManifestV2 =
         serde_json::from_slice(&fs::read(manifest_path)?)?;
     ensure!(
@@ -1214,21 +1488,24 @@ pub fn load_and_verify_compact_topology_partition(
             && manifest.compression == "xz-hourly",
         "unsupported compact wall topology manifest"
     );
-    let data = fs::read(data_path)?;
+    let data = archive_read(data_path, control, "verify")?;
     ensure!(
-        sha256(&data) == manifest.compressed_sha256,
+        archive_hash(&data, control)? == manifest.compressed_sha256,
         "compact wall topology compressed hash mismatch"
     );
     let mut decoder = XzDecoder::new(data.as_slice());
     let mut logical_partition = Vec::new();
-    decoder.read_to_end(&mut logical_partition)?;
+    archive_copy(&mut decoder, &mut logical_partition, control, "verify")?;
     ensure!(
-        sha256(&logical_partition) == manifest.logical_sha256,
+        archive_hash(&logical_partition, control)? == manifest.logical_sha256,
         "compact wall topology logical hash mismatch"
     );
     let rows = decode_binary_topology_partition(&logical_partition)?
         .into_iter()
-        .map(CompactWallTopologyV2::decode_binary)
+        .map(|record| {
+            control.check("verify")?;
+            CompactWallTopologyV2::decode_binary(record)
+        })
         .collect::<anyhow::Result<Vec<_>>>()?;
     ensure!(
         rows.len() as u64 == manifest.row_count,
@@ -1240,6 +1517,7 @@ pub fn load_and_verify_compact_topology_partition(
         "compact topology time bounds mismatch"
     );
     for row in &rows {
+        control.check("verify")?;
         validate_compact_topology_row(row)?;
         ensure!(
             row.observed_at_ms >= manifest.hour_start_ms
@@ -1397,6 +1675,9 @@ pub struct ImmutableWallFactWriterV1 {
     config_hash: String,
     minimum_free_bytes: u64,
     active: Option<ActivePartition>,
+    archive_control: ArchiveControl,
+    deferred_rows: u64,
+    deferred_checkpoints: Vec<PathBuf>,
 }
 
 impl ImmutableWallFactWriterV1 {
@@ -1419,6 +1700,9 @@ impl ImmutableWallFactWriterV1 {
             config_hash: config_hash.into(),
             minimum_free_bytes: minimum_free_disk_gib.saturating_mul(GIB),
             active: None,
+            archive_control: ArchiveControl::default(),
+            deferred_rows: 0,
+            deferred_checkpoints: Vec::new(),
         };
         ensure!(
             !writer.stream_name.trim().is_empty(),
@@ -1510,6 +1794,17 @@ impl ImmutableWallFactWriterV1 {
         self.finalize_active()
     }
 
+    fn checkpoint(&self) -> anyhow::Result<u64> {
+        for path in &self.deferred_checkpoints {
+            sync_staging_checkpoint(path)?;
+        }
+        let Some(active) = &self.active else {
+            return Ok(self.deferred_rows);
+        };
+        sync_staging_checkpoint(&active.staging_path)?;
+        Ok(self.deferred_rows + active.rows.len() as u64)
+    }
+
     fn validate_row(&self, row: &WallFactEnvelopeV1) -> anyhow::Result<()> {
         ensure!(
             row.schema_version == self.record_schema_version,
@@ -1561,11 +1856,32 @@ impl ImmutableWallFactWriterV1 {
         let Some(active) = self.active.take() else {
             return Ok(None);
         };
+        let result = self.publish_active(&active);
+        match result {
+            Err(error) if archive_was_deferred(&error) => {
+                self.deferred_checkpoints.push(active.staging_path.clone());
+                self.deferred_rows += active.rows.len() as u64;
+                tracing::info!(module = "liquidity-shutdown", event_code = "wall.archive.deferred", stream = %self.stream_name, hour_start_ms = active.hour_start_ms, rows = active.rows.len(), reason = %error, "Unpublished staging retained; final checkpoint pending");
+                Ok(None)
+            }
+            Err(error) => {
+                self.active = Some(active);
+                Err(error)
+            }
+            result => result,
+        }
+    }
+
+    fn publish_active(
+        &self,
+        active: &ActivePartition,
+    ) -> anyhow::Result<Option<WallFactPartitionManifestV1>> {
+        self.archive_control.check("start")?;
         if active.rows.is_empty() {
             fs::remove_file(&active.staging_path)?;
             return Ok(None);
         }
-        let csv_bytes = fs::read(&active.staging_path)?;
+        let csv_bytes = archive_read(&active.staging_path, &self.archive_control, "logical")?;
         let (gzip_path, manifest_path) = final_paths(self, active.hour_start_ms)?;
         let parent = gzip_path.parent().context("wall partition has no parent")?;
         fs::create_dir_all(parent)?;
@@ -1576,12 +1892,16 @@ impl ImmutableWallFactWriterV1 {
             gzip_path: gzip_temp.clone(),
             manifest_path: manifest_temp.clone(),
         };
-        let gzip_file = File::create(&gzip_temp)?;
-        let mut encoder = GzEncoder::new(gzip_file, Compression::fast());
-        encoder.write_all(&csv_bytes)?;
-        let gzip_file = encoder.finish()?;
+        let mut gzip_file = File::create(&gzip_temp)?;
+        let csv_reader = ArchiveReader {
+            inner: csv_bytes.as_slice(),
+            control: &self.archive_control,
+            phase: "compress_input",
+        };
+        let encoder = flate2::read::GzEncoder::new(csv_reader, Compression::fast());
+        archive_copy(encoder, &mut gzip_file, &self.archive_control, "compress")?;
         gzip_file.sync_all()?;
-        let gzip_bytes = fs::read(&gzip_temp)?;
+        let gzip_bytes = archive_read(&gzip_temp, &self.archive_control, "hash")?;
         let relative_gzip_path = relative_to(&self.root, &gzip_path)?;
         let relative_manifest_path = relative_to(&self.root, &manifest_path)?;
         let manifest = WallFactPartitionManifestV1 {
@@ -1596,14 +1916,18 @@ impl ImmutableWallFactWriterV1 {
             row_count: active.rows.len() as u64,
             first_observed_at_ms: active.rows.first().expect("rows").observed_at_ms,
             last_observed_at_ms: active.rows.last().expect("rows").observed_at_ms,
-            uncompressed_sha256: sha256(&csv_bytes),
-            gzip_sha256: sha256(&gzip_bytes),
+            uncompressed_sha256: archive_hash(&csv_bytes, &self.archive_control)?,
+            gzip_sha256: archive_hash(&gzip_bytes, &self.archive_control)?,
             relative_gzip_path,
             relative_manifest_path,
             created_at_ms: Utc::now().timestamp_millis(),
         };
         fs::write(&manifest_temp, serde_json::to_vec_pretty(&manifest)?)?;
         File::open(&manifest_temp)?.sync_all()?;
+
+        let (mut published, _) =
+            verify_wall_partition(&gzip_temp, &manifest_temp, &self.archive_control)?;
+        self.archive_control.check("publish")?;
 
         match (gzip_path.exists(), manifest_path.exists()) {
             (false, false) => {
@@ -1630,6 +1954,7 @@ impl ImmutableWallFactWriterV1 {
                         && existing.uncompressed_sha256 == manifest.uncompressed_sha256,
                     "existing immutable wall partition conflicts with recovered staging"
                 );
+                published = existing;
             }
             (false, true) => {
                 anyhow::bail!(
@@ -1638,7 +1963,7 @@ impl ImmutableWallFactWriterV1 {
                 );
             }
         }
-        let (published, _) = load_and_verify_wall_partition(&gzip_path, &manifest_path)?;
+        File::open(parent)?.sync_all()?;
         fs::remove_file(&active.staging_path)?;
         drop(temporary);
         Ok(Some(published))
@@ -1847,21 +2172,30 @@ pub fn load_and_verify_wall_partition(
     gzip_path: &Path,
     manifest_path: &Path,
 ) -> anyhow::Result<(WallFactPartitionManifestV1, Vec<WallFactEnvelopeV1>)> {
+    verify_wall_partition(gzip_path, manifest_path, &ArchiveControl::default())
+}
+
+fn verify_wall_partition(
+    gzip_path: &Path,
+    manifest_path: &Path,
+    control: &ArchiveControl,
+) -> anyhow::Result<(WallFactPartitionManifestV1, Vec<WallFactEnvelopeV1>)> {
+    control.check("verify")?;
     let manifest: WallFactPartitionManifestV1 = serde_json::from_slice(&fs::read(manifest_path)?)?;
     ensure!(
         manifest.schema_version == "wall_fact_partition_manifest.v1",
         "unsupported wall manifest"
     );
-    let gzip_bytes = fs::read(gzip_path)?;
+    let gzip_bytes = archive_read(gzip_path, control, "verify")?;
     ensure!(
-        sha256(&gzip_bytes) == manifest.gzip_sha256,
+        archive_hash(&gzip_bytes, control)? == manifest.gzip_sha256,
         "wall gzip hash mismatch"
     );
     let mut decoder = GzDecoder::new(gzip_bytes.as_slice());
     let mut csv_bytes = Vec::new();
-    decoder.read_to_end(&mut csv_bytes)?;
+    archive_copy(&mut decoder, &mut csv_bytes, control, "verify")?;
     ensure!(
-        sha256(&csv_bytes) == manifest.uncompressed_sha256,
+        archive_hash(&csv_bytes, control)? == manifest.uncompressed_sha256,
         "wall CSV hash mismatch"
     );
     let text = String::from_utf8(csv_bytes)?;
@@ -1871,7 +2205,10 @@ pub fn load_and_verify_wall_partition(
         "wall CSV header mismatch"
     );
     let rows = lines
-        .map(parse_fact_row)
+        .map(|line| {
+            control.check("verify")?;
+            parse_fact_row(line)
+        })
         .collect::<anyhow::Result<Vec<_>>>()?;
     ensure!(
         rows.len() as u64 == manifest.row_count,
@@ -1993,11 +2330,12 @@ fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-fn sha256_file(path: &Path) -> anyhow::Result<String> {
+fn archive_hash_file(path: &Path, control: &ArchiveControl) -> anyhow::Result<String> {
     let mut reader = BufReader::new(File::open(path)?);
     let mut digest = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
+        control.check("hash")?;
         let read = reader.read(&mut buffer)?;
         if read == 0 {
             break;
@@ -2662,6 +3000,619 @@ mod tests {
         bytes[0] ^= 0xff;
         fs::write(&gzip, bytes).unwrap();
         assert!(load_and_verify_wall_partition(&gzip, &manifest.manifest_path(&root)).is_err());
+    }
+
+    #[test]
+    #[ignore = "manual read-only historical fixture timing; run in release, without concurrent builds"]
+    fn historical_hour_archive_shutdown_timing() {
+        use std::{
+            sync::mpsc,
+            time::{Duration, Instant},
+        };
+        let manifest_path = PathBuf::from(
+            std::env::var("WALL_SHUTDOWN_TIMING_MANIFEST")
+                .expect("explicit read-only fixture manifest required"),
+        );
+        let manifest: WallTopologyPartitionManifestV2 =
+            serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+        let data_path = manifest_path.parent().unwrap().join(
+            PathBuf::from(&manifest.relative_data_path)
+                .file_name()
+                .unwrap(),
+        );
+        let (_, rows) =
+            load_and_verify_compact_topology_partition(&data_path, &manifest_path).unwrap();
+        for cancel in [false, true] {
+            let root = root("historical-hour-shutdown");
+            let mut writer = CompactTopologyPartitionWriterV2::open(
+                &root,
+                "BTCUSDT",
+                "fixture-1",
+                "sha256:timing",
+                1,
+            )
+            .unwrap();
+            for row in &rows {
+                writer
+                    .append_with_available_bytes(row.clone(), 20 * GIB)
+                    .unwrap();
+            }
+            let control = writer.archive_control.clone();
+            let (entered_tx, entered_rx) = mpsc::sync_channel(1);
+            let (resume_tx, resume_rx) = mpsc::sync_channel(1);
+            *control.pause.lock().unwrap() = Some(super::ArchivePause {
+                phase: "compress_input",
+                remaining: 129,
+                entered: entered_tx,
+                resume: resume_rx,
+            });
+            let task = std::thread::spawn(move || {
+                let published = writer.shutdown().unwrap();
+                let checkpointed = writer.checkpoint().unwrap();
+                (published, checkpointed)
+            });
+            entered_rx.recv_timeout(Duration::from_secs(60)).unwrap();
+            let started = Instant::now();
+            if cancel {
+                control.request_checkpoint();
+            }
+            resume_tx.send(()).unwrap();
+            let (published, checkpointed) = task.join().unwrap();
+            let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+            if cancel {
+                assert!(published.is_none());
+                assert_eq!(checkpointed as usize, rows.len());
+                assert!(
+                    !walk_files(&root)
+                        .iter()
+                        .any(|p| p.to_string_lossy().ends_with(".tmp"))
+                );
+                let config = LiquidityWallRecorderConfigV2 {
+                    depth_context_path: root.join("depth.csv"),
+                    agg_trade_evidence_path: root.join("trade.csv"),
+                    permanent_archive_root: root.clone(),
+                    symbol: "BTCUSDT".into(),
+                    run_id: "fixture-2".into(),
+                    config_hash: "sha256:timing".into(),
+                    minimum_free_disk_gib: 1,
+                    channel_capacity: 4,
+                };
+                let recovered = recover_prior_compact_topology_staging(&config).unwrap();
+                assert_eq!(recovered.len(), 1);
+                assert_eq!(
+                    load_and_verify_compact_topology_partition(
+                        &recovered[0].data_path(&root),
+                        &recovered[0].manifest_path(&root)
+                    )
+                    .unwrap()
+                    .1,
+                    rows
+                );
+            } else {
+                assert_eq!(published.unwrap().row_count as usize, rows.len());
+                assert_eq!(checkpointed, 0);
+            }
+            let report = std::env::var("WALL_SHUTDOWN_TIMING_REPORT")
+                .expect("explicit timing report path required");
+            let mut report = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(report)
+                .unwrap();
+            writeln!(report, "{}", serde_json::json!({"cancel":cancel,"rows":rows.len(),"logical_bytes":manifest.logical_bytes,"elapsed_ms":elapsed_ms,"input_reads_before_pause":128,"fixture_compressed_sha256":manifest.compressed_sha256,"recovery_verified":cancel})).unwrap();
+            // Only this test's freshly created, explicit temporary tree is removed.
+            fs::remove_dir_all(&root).unwrap();
+        }
+    }
+
+    #[test]
+    fn archive_cancellation_at_each_precommit_phase_keeps_exact_recoverable_staging() {
+        for (phase, count) in [
+            ("start", 1),
+            ("logical", 2),
+            ("compress_input", 2),
+            ("hash", 2),
+            ("verify", 3),
+            ("publish", 1),
+        ] {
+            let root = root(phase);
+            let mut topology = CompactTopologyPartitionWriterV2::open(
+                &root,
+                "BTCUSDT",
+                "run-1",
+                "sha256:test",
+                15,
+            )
+            .unwrap();
+            let mut lifecycle = ImmutableWallFactWriterV1::open(
+                &root,
+                "wall_lifecycle",
+                "wall_lifecycle.v2",
+                "BTCUSDT",
+                "run-1",
+                "sha256:test",
+                15,
+            )
+            .unwrap();
+            let payload =
+                serde_json::json!({"padding": "retained-evidence".repeat(1000)}).to_string();
+            let expected_topology: Vec<_> = (1000..1032).map(compact_topology).collect();
+            let expected_lifecycle: Vec<_> = (1000..1032)
+                .map(|ms| fact("wall_lifecycle.v2", ms, &payload))
+                .collect();
+            for row in &expected_topology {
+                topology
+                    .append_with_available_bytes(row.clone(), 20 * GIB)
+                    .unwrap();
+            }
+            for row in &expected_lifecycle {
+                lifecycle
+                    .append_with_available_bytes(row.clone(), 20 * GIB)
+                    .unwrap();
+            }
+            *topology.archive_control.cancel_after.lock().unwrap() = Some((phase, count));
+            *lifecycle.archive_control.cancel_after.lock().unwrap() = Some((phase, count));
+            assert!(topology.shutdown().unwrap().is_none(), "topology {phase}");
+            assert!(lifecycle.shutdown().unwrap().is_none(), "lifecycle {phase}");
+            assert_eq!(topology.checkpoint().unwrap(), 32);
+            assert_eq!(lifecycle.checkpoint().unwrap(), 32);
+            for path in walk_files(&root) {
+                assert!(!path.to_string_lossy().ends_with(".tmp"), "{path:?}");
+                assert!(
+                    !path.to_string_lossy().ends_with(".manifest.json"),
+                    "{path:?}"
+                );
+            }
+            let mut config = LiquidityWallRecorderConfigV2 {
+                depth_context_path: root.join("depth.csv"),
+                agg_trade_evidence_path: root.join("trade.csv"),
+                permanent_archive_root: root.clone(),
+                symbol: "BTCUSDT".into(),
+                run_id: "run-2".into(),
+                config_hash: "sha256:test".into(),
+                minimum_free_disk_gib: 15,
+                channel_capacity: 4,
+            };
+            for run in ["run-2", "run-3"] {
+                config.run_id = run.into();
+                LiquidityWallRecorderV2::start_with_available_bytes_for_test(
+                    config.clone(),
+                    20 * GIB,
+                )
+                .unwrap()
+                .shutdown_checkpoint()
+                .unwrap();
+                let (_, data, manifest) = topology.partition_paths(0).unwrap();
+                assert_eq!(
+                    load_and_verify_compact_topology_partition(&data, &manifest)
+                        .unwrap()
+                        .1,
+                    expected_topology,
+                    "{phase}"
+                );
+                let (data, manifest) = final_paths(&lifecycle, 0).unwrap();
+                assert_eq!(
+                    load_and_verify_wall_partition(&data, &manifest).unwrap().1,
+                    expected_lifecycle,
+                    "{phase}"
+                );
+                assert_eq!(
+                    walk_files(&root)
+                        .iter()
+                        .filter(|p| p.to_string_lossy().ends_with(".manifest.json"))
+                        .count(),
+                    2
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn checkpoint_interrupts_inflight_compression_before_full_fifo_stop_and_recovers_all_hours() {
+        use std::{
+            sync::mpsc,
+            time::{Duration, Instant},
+        };
+        let root = root("inflight-shutdown");
+        let mut config = LiquidityWallRecorderConfigV2 {
+            depth_context_path: root.join("depth.csv"),
+            agg_trade_evidence_path: root.join("trade.csv"),
+            permanent_archive_root: root.join("permanent"),
+            symbol: "BTCUSDT".into(),
+            run_id: "run-1".into(),
+            config_hash: "sha256:test".into(),
+            minimum_free_disk_gib: 15,
+            channel_capacity: 4,
+        };
+        let recorder =
+            LiquidityWallRecorderV2::start_with_available_bytes_for_test(config.clone(), 20 * GIB)
+                .unwrap();
+        let control = recorder.archive_control.clone();
+        let (entered_tx, entered_rx) = mpsc::sync_channel(1);
+        let (resume_tx, resume_rx) = mpsc::sync_channel(1);
+        *control.pause.lock().unwrap() = Some(super::ArchivePause {
+            phase: "compress_input",
+            remaining: 1,
+            entered: entered_tx,
+            resume: resume_rx,
+        });
+        recorder
+            .sender
+            .send(super::RecorderCommandV2::Topology {
+                observation: compact_topology(1000).decode().unwrap(),
+                derivation: topology_derivation(),
+            })
+            .unwrap();
+        recorder
+            .sender
+            .send(super::RecorderCommandV2::Lifecycle {
+                observed_at_ms: 1000,
+                payload: serde_json::json!({}),
+            })
+            .unwrap();
+        recorder
+            .sender
+            .send(super::RecorderCommandV2::Topology {
+                observation: compact_topology(HOUR_MS + 1000).decode().unwrap(),
+                derivation: topology_derivation(),
+            })
+            .unwrap();
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        // Exactly fill the FIFO behind in-flight compression, crossing two more hours.
+        for command in [
+            super::RecorderCommandV2::Lifecycle {
+                observed_at_ms: HOUR_MS + 1000,
+                payload: serde_json::json!({}),
+            },
+            super::RecorderCommandV2::Topology {
+                observation: compact_topology(2 * HOUR_MS + 1000).decode().unwrap(),
+                derivation: topology_derivation(),
+            },
+            super::RecorderCommandV2::Lifecycle {
+                observed_at_ms: 2 * HOUR_MS + 1000,
+                payload: serde_json::json!({}),
+            },
+            super::RecorderCommandV2::Topology {
+                observation: compact_topology(3 * HOUR_MS + 1000).decode().unwrap(),
+                derivation: topology_derivation(),
+            },
+        ] {
+            assert_eq!(
+                recorder.try_send(command).unwrap(),
+                super::RecorderEnqueueOutcomeV2::Queued
+            );
+        }
+        let shutdown = std::thread::spawn(move || recorder.shutdown_checkpoint());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !control.checkpoint_requested.load(super::Ordering::Acquire)
+            && Instant::now() < deadline
+        {
+            std::thread::yield_now();
+        }
+        let requested = control.checkpoint_requested.load(super::Ordering::Acquire);
+        resume_tx.send(()).unwrap(); // Always release fixture before assertion.
+        assert!(
+            requested,
+            "checkpoint request must not wait for space in the FIFO"
+        );
+        let stats = shutdown.join().unwrap().unwrap();
+        assert_eq!(
+            (stats.topology_rows_written, stats.lifecycle_rows_written),
+            (4, 3)
+        );
+        assert_eq!(
+            (
+                stats.topology_rows_checkpointed,
+                stats.lifecycle_rows_checkpointed
+            ),
+            (4, 3)
+        );
+        assert_eq!(stats.topology_rows_published, 0);
+        assert_eq!(stats.rows_dropped_full, 0);
+        assert_eq!(stats.last_error, None);
+        assert!(!stats.worker_running);
+        for run in ["run-2", "run-3"] {
+            config.run_id = run.into();
+            LiquidityWallRecorderV2::start_with_available_bytes_for_test(config.clone(), 20 * GIB)
+                .unwrap()
+                .shutdown_checkpoint()
+                .unwrap();
+            let paths: Vec<_> = walk_files(&config.permanent_archive_root)
+                .into_iter()
+                .filter(|p| p.to_string_lossy().ends_with(".manifest.json"))
+                .collect();
+            assert_eq!(paths.len(), 7);
+            for path in paths {
+                if path.to_string_lossy().contains("wall_topology") {
+                    let manifest: WallTopologyPartitionManifestV2 =
+                        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                    let (_, rows) = load_and_verify_compact_topology_partition(
+                        &manifest.data_path(&config.permanent_archive_root),
+                        &path,
+                    )
+                    .unwrap();
+                    assert_eq!(rows, vec![compact_topology(manifest.hour_start_ms + 1000)]);
+                } else {
+                    let manifest: super::WallFactPartitionManifestV1 =
+                        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                    let (_, rows) = load_and_verify_wall_partition(
+                        &manifest.gzip_path(&config.permanent_archive_root),
+                        &path,
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        rows,
+                        vec![fact(
+                            "wall_lifecycle.v2",
+                            manifest.hour_start_ms + 1000,
+                            "{}"
+                        )]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn deferred_hour_sync_failure_does_not_discard_the_next_admitted_row() {
+        let root = root("deferred-sync-failure");
+        let mut writer =
+            CompactTopologyPartitionWriterV2::open(&root, "BTCUSDT", "run-1", "sha256:test", 15)
+                .unwrap();
+        writer
+            .append_with_available_bytes(compact_topology(1000), 20 * GIB)
+            .unwrap();
+        let (staging, _, _) = writer.partition_paths(0).unwrap();
+        let metadata = super::compact_staging_metadata_path(&staging).unwrap();
+        let retained = metadata.with_extension("test-retained");
+        fs::rename(&metadata, &retained).unwrap();
+        writer.archive_control.request_checkpoint();
+        // A missing checkpoint target must not make the already admitted next-hour row vanish.
+        writer
+            .append_with_available_bytes(compact_topology(HOUR_MS + 1000), 20 * GIB)
+            .unwrap();
+        assert!(
+            writer.checkpoint().is_err(),
+            "the deferred partition must still be checked"
+        );
+        fs::rename(&retained, &metadata).unwrap();
+        assert_eq!(writer.checkpoint().unwrap(), 2);
+        let config = LiquidityWallRecorderConfigV2 {
+            depth_context_path: root.join("depth.csv"),
+            agg_trade_evidence_path: root.join("trade.csv"),
+            permanent_archive_root: root.clone(),
+            symbol: "BTCUSDT".into(),
+            run_id: "run-2".into(),
+            config_hash: "sha256:test".into(),
+            minimum_free_disk_gib: 15,
+            channel_capacity: 4,
+        };
+        let recovered = recover_prior_compact_topology_staging(&config).unwrap();
+        let actual: Vec<_> = recovered
+            .iter()
+            .flat_map(|m| {
+                load_and_verify_compact_topology_partition(
+                    &m.data_path(&root),
+                    &m.manifest_path(&root),
+                )
+                .unwrap()
+                .1
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            vec![compact_topology(1000), compact_topology(HOUR_MS + 1000)]
+        );
+        assert!(
+            recover_prior_compact_topology_staging(&config)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn checkpoint_request_defers_both_cross_hour_archives() {
+        let root = root("checkpoint-hour-roll");
+        let mut topology =
+            CompactTopologyPartitionWriterV2::open(&root, "BTCUSDT", "run-1", "sha256:test", 15)
+                .unwrap();
+        let mut lifecycle = ImmutableWallFactWriterV1::open(
+            &root,
+            "wall_lifecycle",
+            "wall_lifecycle.v2",
+            "BTCUSDT",
+            "run-1",
+            "sha256:test",
+            15,
+        )
+        .unwrap();
+        topology
+            .append_with_available_bytes(compact_topology(1_000), 20 * GIB)
+            .unwrap();
+        lifecycle
+            .append_with_available_bytes(fact("wall_lifecycle.v2", 1_000, "{}"), 20 * GIB)
+            .unwrap();
+        topology.archive_control.request_checkpoint();
+        lifecycle.archive_control.request_checkpoint();
+        let next = topology
+            .append_with_available_bytes(compact_topology(HOUR_MS + 1_000), 20 * GIB)
+            .unwrap();
+        assert!(
+            next.published().is_none(),
+            "checkpoint must defer the old hour, not compress it"
+        );
+        let next = lifecycle
+            .append_with_available_bytes(fact("wall_lifecycle.v2", HOUR_MS + 1_000, "{}"), 20 * GIB)
+            .unwrap();
+        assert!(matches!(
+            next,
+            PersistenceWriteOutcomeV2::Written { published: None }
+        ));
+        assert_eq!(topology.checkpoint().unwrap(), 2);
+        assert_eq!(lifecycle.checkpoint().unwrap(), 2);
+        assert!(
+            !walk_files(&root)
+                .iter()
+                .any(|p| p.to_string_lossy().ends_with(".manifest.json"))
+        );
+    }
+
+    #[test]
+    fn checkpoint_shutdown_drains_without_compression_and_restart_recovers_exact_rows() {
+        let root = root("checkpoint-shutdown");
+        let mut config = LiquidityWallRecorderConfigV2 {
+            depth_context_path: root.join("raw/depth.csv"),
+            agg_trade_evidence_path: root.join("raw/trade.csv"),
+            permanent_archive_root: root.join("permanent"),
+            symbol: "BTCUSDT".into(),
+            run_id: "run-1".into(),
+            config_hash: "sha256:test".into(),
+            minimum_free_disk_gib: 15,
+            channel_capacity: 32,
+        };
+        let recorder =
+            LiquidityWallRecorderV2::start_with_available_bytes_for_test(config.clone(), 20 * GIB)
+                .unwrap();
+        for ms in 1_000..1_008 {
+            recorder
+                .try_record_topology(
+                    compact_topology(ms).decode().unwrap(),
+                    topology_derivation(),
+                )
+                .unwrap();
+            recorder
+                .try_record_lifecycle(ms, serde_json::json!({"state": "forming"}))
+                .unwrap();
+        }
+        let stats = recorder.shutdown_checkpoint().unwrap();
+        assert!(!stats.worker_running);
+        assert_eq!(stats.topology_rows_written, 8);
+        assert_eq!(stats.lifecycle_rows_written, 8);
+        assert_eq!(stats.topology_rows_published, 0);
+        assert_eq!(stats.topology_rows_checkpointed, 8);
+        assert_eq!(stats.lifecycle_rows_checkpointed, 8);
+        let files = walk_files(&config.permanent_archive_root);
+        assert_eq!(
+            files
+                .iter()
+                .filter(|p| p.extension().is_some_and(|x| x == "staging"))
+                .count(),
+            2
+        );
+        assert!(
+            !files
+                .iter()
+                .any(|p| p.to_string_lossy().ends_with(".manifest.json"))
+        );
+        // Startup recovery publishes the checkpoint; restarting again must not duplicate rows.
+        for run in ["run-2", "run-3"] {
+            config.run_id = run.into();
+            LiquidityWallRecorderV2::start_with_available_bytes_for_test(config.clone(), 20 * GIB)
+                .unwrap()
+                .shutdown_checkpoint()
+                .unwrap();
+            let manifests: Vec<_> = walk_files(&config.permanent_archive_root)
+                .into_iter()
+                .filter(|p| p.to_string_lossy().ends_with(".manifest.json"))
+                .collect();
+            assert_eq!(manifests.len(), 2);
+            for path in manifests {
+                if path.to_string_lossy().contains("wall_topology") {
+                    let manifest: WallTopologyPartitionManifestV2 =
+                        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                    let (_, rows) = load_and_verify_compact_topology_partition(
+                        &manifest.data_path(&config.permanent_archive_root),
+                        &path,
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        rows,
+                        (1_000..1_008).map(compact_topology).collect::<Vec<_>>()
+                    );
+                } else {
+                    let manifest: super::WallFactPartitionManifestV1 =
+                        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                    let (_, rows) = load_and_verify_wall_partition(
+                        &manifest.gzip_path(&config.permanent_archive_root),
+                        &path,
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        rows,
+                        (1_000..1_008)
+                            .map(|ms| fact("wall_lifecycle.v2", ms, "{\"state\":\"forming\"}"))
+                            .collect::<Vec<_>>()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn checkpoint_shutdown_failure_propagates_from_recorder_worker() {
+        let root = root("checkpoint-worker-failure");
+        let recorder = LiquidityWallRecorderV2::start_with_available_bytes_for_test(
+            LiquidityWallRecorderConfigV2 {
+                depth_context_path: root.join("depth.csv"),
+                agg_trade_evidence_path: root.join("trade.csv"),
+                permanent_archive_root: root.clone(),
+                symbol: "BTCUSDT".into(),
+                run_id: "run-1".into(),
+                config_hash: "sha256:test".into(),
+                minimum_free_disk_gib: 15,
+                channel_capacity: 32,
+            },
+            20 * GIB,
+        )
+        .unwrap();
+        recorder
+            .try_record_lifecycle(1_000, serde_json::json!({"state": "forming"}))
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while recorder.stats().lifecycle_rows_written == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(recorder.stats().lifecycle_rows_written, 1);
+        let staging = walk_files(&root)
+            .into_iter()
+            .find(|p| p.extension().is_some_and(|ext| ext == "staging"))
+            .unwrap();
+        let retained = staging.with_extension("retained-test-copy");
+        fs::rename(&staging, &retained).unwrap();
+        let error = recorder.shutdown_checkpoint().unwrap_err();
+        assert!(format!("{error:#}").contains("checkpoint wall lifecycle"));
+        assert!(format!("{error:#}").contains(&staging.display().to_string()));
+        assert!(retained.is_file());
+    }
+
+    #[test]
+    fn checkpoint_shutdown_reports_missing_staging_instead_of_success() {
+        let root = root("checkpoint-failure");
+        let mut topology =
+            CompactTopologyPartitionWriterV2::open(&root, "BTCUSDT", "run-1", "sha256:test", 15)
+                .unwrap();
+        topology
+            .append_with_available_bytes(compact_topology(1_000), 20 * GIB)
+            .unwrap();
+        let staging = &topology.active.as_ref().unwrap().staging.path;
+        fs::rename(staging, staging.with_extension("retained-test-copy")).unwrap();
+        assert!(topology.checkpoint().is_err());
+        let mut lifecycle = ImmutableWallFactWriterV1::open(
+            &root,
+            "wall_lifecycle",
+            "wall_lifecycle.v2",
+            "BTCUSDT",
+            "run-1",
+            "sha256:test",
+            15,
+        )
+        .unwrap();
+        lifecycle
+            .append_with_available_bytes(fact("wall_lifecycle.v2", 1_000, "{}"), 20 * GIB)
+            .unwrap();
+        let staging = &lifecycle.active.as_ref().unwrap().staging_path;
+        fs::rename(staging, staging.with_extension("retained-test-copy")).unwrap();
+        assert!(lifecycle.checkpoint().is_err());
     }
 
     #[test]

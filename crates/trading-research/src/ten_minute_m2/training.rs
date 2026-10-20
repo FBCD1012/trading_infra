@@ -1,17 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use chrono::{Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use trading_core::bootstrap::contiguous_block_mean_ci_lcg_interpolated;
 use trading_core::probability_math::sigmoid_clamped_35 as sigmoid;
 
-use crate::numerics::{DenseLinearSolvePolicy, solve_dense_linear_system};
+use crate::numerics::{solve_dense_linear_system, DenseLinearSolvePolicy};
 
 use super::model::feature_values;
 use super::{
-    FrozenM2ProbabilityModel, M2Candidate, M2DatasetRow, M2ModelState, M2ProbabilityMetrics,
     candidate_feature_names, freeze_m2_model, m2_probability_metrics, predict_m2_probability,
+    FrozenM2ProbabilityModel, M2Candidate, M2DatasetRow, M2ModelState, M2ProbabilityMetrics,
 };
 
 #[derive(Debug, Clone, PartialEq)]

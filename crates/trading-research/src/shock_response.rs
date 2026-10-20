@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 
 const HORIZONS_MS: [i64; 3] = [5_000, 15_000, 30_000];

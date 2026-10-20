@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use chrono::{TimeZone, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 pub use trading_core::cross_market_fusion_config::CrossMarketFusionGovernanceConfig;

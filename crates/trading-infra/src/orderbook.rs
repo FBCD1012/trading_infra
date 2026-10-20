@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use trading_core::liquidity_domain::OrderBookStatus;
+use trading_core::range_depth::SnapshotDepthCoverageV1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct OrderBookLevel {
@@ -31,6 +32,7 @@ pub struct DepthUpdate {
 
 #[derive(Debug, Clone)]
 pub struct OrderBook {
+    snapshot_depth_coverage: Option<SnapshotDepthCoverageV1>,
     bids: BTreeMap<i64, f64>,
     asks: BTreeMap<i64, f64>,
     last_update_id: u64,
@@ -43,7 +45,9 @@ pub struct OrderBook {
 
 impl OrderBook {
     pub fn from_snapshot(snapshot: DepthSnapshot) -> Self {
+        let snapshot_depth_coverage = snapshot_coverage(&snapshot);
         let mut book = Self {
+            snapshot_depth_coverage,
             bids: BTreeMap::new(),
             asks: BTreeMap::new(),
             last_update_id: snapshot.last_update_id,
@@ -105,6 +109,22 @@ impl OrderBook {
 
     pub fn status(&self) -> OrderBookStatus {
         self.status
+    }
+
+    /// A successful apply can be an ignored old delta; bind facts to the
+    /// identity actually applied, not merely a received frame.
+    pub fn matches_applied_depth(&self, update_id: u64, event_ms: i64, received_ms: i64) -> bool {
+        self.status == OrderBookStatus::Ready
+            && self.last_update_id == update_id
+            && self.exchange_event_time.map(|t| t.timestamp_millis()) == Some(event_ms)
+            && self.local_received_at.map(|t| t.timestamp_millis()) == Some(received_ms)
+    }
+
+    /// A distant delta is not proof of completeness between it and the snapshot.
+    pub fn snapshot_depth_coverage(&self) -> Option<SnapshotDepthCoverageV1> {
+        (self.status == OrderBookStatus::Ready)
+            .then_some(self.snapshot_depth_coverage)
+            .flatten()
     }
 
     pub fn last_update_id(&self) -> u64 {
@@ -183,6 +203,33 @@ impl OrderBook {
     fn set_ask(&mut self, level: OrderBookLevel) {
         set_level(&mut self.asks, level);
     }
+}
+
+fn snapshot_coverage(snapshot: &DepthSnapshot) -> Option<SnapshotDepthCoverageV1> {
+    let valid = |levels: &[OrderBookLevel], bid: bool| {
+        !levels.is_empty()
+            && levels.iter().all(|l| {
+                l.price.is_finite() && l.price > 0.0 && l.quantity.is_finite() && l.quantity > 0.0
+            })
+            && levels.windows(2).all(|p| {
+                if bid {
+                    p[0].price > p[1].price
+                } else {
+                    p[0].price < p[1].price
+                }
+            })
+    };
+    if !valid(&snapshot.bids, true)
+        || !valid(&snapshot.asks, false)
+        || snapshot.bids.first()?.price >= snapshot.asks.first()?.price
+    {
+        return None;
+    }
+    Some(SnapshotDepthCoverageV1 {
+        snapshot_update_id: snapshot.last_update_id,
+        bid_floor_price: snapshot.bids.last()?.price,
+        ask_ceiling_price: snapshot.asks.last()?.price,
+    })
 }
 
 fn set_level(levels: &mut BTreeMap<i64, f64>, level: OrderBookLevel) {

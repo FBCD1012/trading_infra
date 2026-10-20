@@ -88,6 +88,7 @@ impl FeedLifecycleOutcome {
 
 #[derive(Debug)]
 pub struct FeedLifecycleState {
+    ingestion: Option<trading_core::liquidity_service::AggTradeIngestionV1>,
     health: FeedHealth,
     started_at_ms: i64,
     connected_once: bool,
@@ -100,6 +101,7 @@ pub struct FeedLifecycleState {
 impl FeedLifecycleState {
     pub fn new(started_at_ms: i64) -> Self {
         Self {
+            ingestion: None,
             health: FeedHealth::Starting,
             started_at_ms,
             connected_once: false,
@@ -130,6 +132,7 @@ impl FeedLifecycleState {
             None
         };
         self.health = FeedHealth::Healthy;
+        self.ingestion = None;
         self.connected_once = true;
         self.outage_started_ms = None;
         self.connected_at_ms = Some(now_ms);
@@ -260,12 +263,17 @@ impl FeedObserver {
     pub fn transport_snapshot(&self) -> trading_core::liquidity_service::AggTradeTransportV1 {
         let transport = self.market_transport_snapshot();
         trading_core::liquidity_service::AggTradeTransportV1 {
+            ingestion: self.with_state(|s| s.ingestion.clone()),
             schema_version: "agg_trade_transport.v1".into(),
             observed_at_ms: transport.observed_at_ms,
             connected: transport.connected,
             connected_at_ms: transport.connected_at_ms,
             outage_started_ms: transport.outage_started_ms,
         }
+    }
+
+    pub fn record_ingestion(&self, evidence: trading_core::liquidity_service::AggTradeIngestionV1) {
+        self.with_state(|s| s.ingestion = Some(evidence));
     }
 
     pub fn new(
@@ -330,6 +338,11 @@ impl FeedObserver {
 
     fn transport_event(&self, measured: &WebSocketTransportEvent) {
         let (level, code, message) = match measured {
+            WebSocketTransportEvent::ReadProgress { .. } => (
+                tracing::Level::INFO,
+                "feed.transport.read_progress",
+                "WebSocket receive scheduling and backpressure evidence",
+            ),
             WebSocketTransportEvent::PingSent { .. } => (
                 tracing::Level::DEBUG,
                 "feed.heartbeat.ping_sent",
@@ -373,6 +386,36 @@ impl FeedObserver {
         };
         let mut event = self.base_event(level, code, message);
         match measured {
+            WebSocketTransportEvent::ReadProgress {
+                connection_id,
+                timer_lateness_us,
+                business_frames,
+                business_bytes,
+                last_frame_age_ms,
+                last_business_age_ms,
+                max_business_gap_us,
+                queue_used,
+                queue_high_water,
+                queue_capacity,
+                backpressure_active,
+                backpressure_count,
+                backpressure_current_us,
+                backpressure_total_us,
+            } => {
+                let fields = serde_json::json!({
+                    "connection_id":connection_id, "timer_lateness_us":timer_lateness_us,
+                    "business_frames":business_frames, "business_bytes":business_bytes,
+                    "last_frame_age_ms":last_frame_age_ms, "last_business_age_ms":last_business_age_ms,
+                    "max_business_gap_us":max_business_gap_us, "queue_used":queue_used,
+                    "queue_high_water":queue_high_water, "queue_capacity":queue_capacity,
+                    "backpressure_active":backpressure_active, "backpressure_count":backpressure_count,
+                    "backpressure_current_us":backpressure_current_us, "backpressure_total_us":backpressure_total_us,
+                    "age_clock":"monotonic", "scope":"connection_lifetime",
+                });
+                event
+                    .fields
+                    .extend(fields.as_object().expect("diagnostic object").clone());
+            }
             WebSocketTransportEvent::PingSent { ping_id } => {
                 event.fields.insert("ping_id".into(), (*ping_id).into());
             }
@@ -708,6 +751,20 @@ mod tests {
         });
         let connected = shared.transport_snapshot();
         assert!(connected.connected);
+        let evidence = trading_core::liquidity_service::AggTradeIngestionV1 {
+            schema_version: "agg_trade_ingestion.v1".into(),
+            observed_at_ms: 1100,
+            received_sequence: 1,
+            durable_sequence: 1,
+            consumed_sequence: 1,
+            runtime_queue_frames: 0,
+            applied_trade_id: Some(1),
+            gap_count: 0,
+            parse_rejections: 0,
+            healthy: true,
+        };
+        observer.record_ingestion(evidence.clone());
+        assert_eq!(shared.transport_snapshot().ingestion, Some(evidence));
         assert_eq!(connected.connected_at_ms, Some(1000));
         observer.with_state(|state| {
             state.disconnected(2000);
@@ -720,6 +777,7 @@ mod tests {
         });
         let recovered = shared.transport_snapshot();
         assert!(recovered.connected);
+        assert!(recovered.ingestion.is_none());
         assert_eq!(recovered.connected_at_ms, Some(3000));
         assert_eq!(recovered.outage_started_ms, None);
         observer.with_state(|state| {

@@ -5,8 +5,8 @@ use trading_core::stable_hash::fnv1a64_hex;
 
 use trading_core::{
     cross_market_fusion::{
-        CROSS_MARKET_FUSION_SCHEMA_VERSION, FrozenCrossMarketFusionModelV1, FrozenFusionValidation,
-        FrozenLikelihoodTable, probability_bucket,
+        probability_bucket, FrozenCrossMarketFusionModelV1, FrozenFusionValidation,
+        FrozenLikelihoodTable, CROSS_MARKET_FUSION_SCHEMA_VERSION,
     },
     poly_two_leg_time::SamplePhase,
 };

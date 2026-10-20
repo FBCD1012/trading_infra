@@ -205,6 +205,64 @@ pub struct CommittedMarketRawFrame {
     pub reason: Option<String>,
 }
 
+/// Read-only research replay of one published, checksum-verified closed segment.
+/// This does not open a writer, inspect an active file or advance a consumer.
+pub fn visit_archived_market_frames(
+    path: &Path,
+    feed: MarketFeedKind,
+    symbol: &str,
+    mut visit: impl FnMut(CommittedMarketRawFrame) -> anyhow::Result<()>,
+) -> anyhow::Result<u64> {
+    ensure!(
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("segment-") && n.ends_with(".market-tape-v1.gz")),
+        "research replay requires a published closed gzip segment"
+    );
+    let manifest = read_manifest_for_segment(path)?;
+    ensure!(
+        manifest.feed == feed && manifest.symbol == symbol,
+        "archive identity mismatch"
+    );
+    ensure!(
+        manifest.raw_bytes <= 512 * 1024 * 1024,
+        "research segment memory bound exceeded"
+    );
+    let bytes = load_closed_segment(path)?;
+    visit_verified_market_bytes(bytes, feed, symbol, &mut visit)
+}
+
+fn visit_verified_market_bytes(
+    bytes: Vec<u8>,
+    feed: MarketFeedKind,
+    symbol: &str,
+    visit: &mut impl FnMut(CommittedMarketRawFrame) -> anyhow::Result<()>,
+) -> anyhow::Result<u64> {
+    let mut cursor = Cursor::new(bytes);
+    let limit = cursor.get_ref().len() as u64;
+    let mut previous = 0;
+    let mut count = 0;
+    while cursor.position() < limit {
+        let offset = cursor.position();
+        let (record, next) = read_complete_frame_at(&mut cursor, offset, limit, 8 * 1024 * 1024)?;
+        ensure!(
+            record.feed == feed && record.symbol == symbol,
+            "archive frame identity mismatch"
+        );
+        if let Some(id) = &record.identity {
+            ensure!(
+                id.ingress_sequence > previous,
+                "archive ingress sequence not increasing"
+            );
+            previous = id.ingress_sequence;
+        }
+        visit(record)?;
+        count += 1;
+        cursor.set_position(next);
+    }
+    Ok(count)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarketTapeStreamHealthSnapshot {
     pub feed: MarketFeedKind,
@@ -1203,6 +1261,8 @@ struct StreamState {
     process_identity: ProcessIdentity,
     #[cfg(test)]
     fail_next_sync_for_test: AtomicBool,
+    #[cfg(test)]
+    shutdown_after_drain_check: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl std::fmt::Debug for StreamState {
@@ -1335,6 +1395,8 @@ impl StreamState {
             process_identity: identity.clone(),
             #[cfg(test)]
             fail_next_sync_for_test: AtomicBool::new(false),
+            #[cfg(test)]
+            shutdown_after_drain_check: Mutex::new(None),
         });
         if scan.truncated_bytes > 0 {
             warn!(
@@ -2514,11 +2576,14 @@ impl MarketTapeGuard {
             let fatal_reason = { stream.fatal_error.lock().unwrap().clone() };
             if let Some(reason) = fatal_reason {
                 let _ = stream.sender.try_send(WriterCommand::Abort { reason });
-                while !stream.closed.load(Ordering::Acquire) {
+                loop {
                     let notified = stream.notify.notified();
+                    if stream.closed.load(Ordering::Acquire) {
+                        break;
+                    }
                     if tokio::time::timeout_at(deadline, notified).await.is_err() {
                         failures.push(format!(
-                            "{} {}: failed writer did not stop before shutdown deadline",
+                            "{} {}: stage=failed_writer_wait shutdown deadline exceeded",
                             stream.feed.as_str(),
                             stream.symbol
                         ));
@@ -2532,6 +2597,9 @@ impl MarketTapeGuard {
             }
             let mut failed_while_draining = false;
             loop {
+                // notify_waiters does not retain a permit for a future waiter.
+                // Subscribe BEFORE reading any state that can satisfy this wait.
+                let notified = stream.notify.notified();
                 let fatal_reason = { stream.fatal_error.lock().unwrap().clone() };
                 if let Some(reason) = fatal_reason {
                     failures.push(format!(
@@ -2551,22 +2619,31 @@ impl MarketTapeGuard {
                 if received == durable && reader_caught_up {
                     break;
                 }
-                let notified = stream.notify.notified();
+                #[cfg(test)]
+                if let Some(hook) = stream.shutdown_after_drain_check.lock().unwrap().take() {
+                    hook();
+                }
                 if tokio::time::timeout_at(deadline, notified).await.is_err() {
                     failures.push(format!(
-                        "{} {}: shutdown drain timed out (received={received}, durable={durable}, consumed={consumed})",
+                        "{} {}: stage=drain shutdown timed out (received={}, durable={}, consumed={})",
                         stream.feed.as_str(),
-                        stream.symbol
+                        stream.symbol,
+                        stream.received_sequence.load(Ordering::Acquire),
+                        stream.durable_sequence.load(Ordering::Acquire),
+                        stream.consumed_sequence.load(Ordering::Acquire)
                     ));
                     break;
                 }
             }
             if failed_while_draining {
-                while !stream.closed.load(Ordering::Acquire) {
+                loop {
                     let notified = stream.notify.notified();
+                    if stream.closed.load(Ordering::Acquire) {
+                        break;
+                    }
                     if tokio::time::timeout_at(deadline, notified).await.is_err() {
                         failures.push(format!(
-                            "{} {}: failed writer did not stop before shutdown deadline",
+                            "{} {}: stage=failed_writer_wait shutdown deadline exceeded",
                             stream.feed.as_str(),
                             stream.symbol
                         ));
@@ -2588,32 +2665,55 @@ impl MarketTapeGuard {
             }
             match tokio::time::timeout_at(deadline, wait).await {
                 Ok(Ok(Ok(()))) => {}
-                Ok(Ok(Err(error))) => failures.push(error),
-                Ok(Err(_)) => {
-                    failures.push("market tape writer dropped shutdown acknowledgement".to_string())
-                }
-                Err(_) => failures.push("market tape shutdown exceeded 30 seconds".to_string()),
+                Ok(Ok(Err(error))) => failures.push(format!(
+                    "{} {}: stage=writer_ack {error}",
+                    stream.feed.as_str(),
+                    stream.symbol
+                )),
+                Ok(Err(_)) => failures.push(format!(
+                    "{} {}: stage=writer_ack acknowledgement dropped",
+                    stream.feed.as_str(),
+                    stream.symbol
+                )),
+                Err(_) => failures.push(format!(
+                    "{} {}: stage=writer_ack shutdown deadline exceeded",
+                    stream.feed.as_str(),
+                    stream.symbol
+                )),
             }
         }
         for stream in streams {
             let join = stream.join.lock().unwrap().take();
             if let Some(join) = join {
-                tokio::time::timeout_at(deadline, tokio::task::spawn_blocking(move || join.join()))
-                    .await
-                    .context("market tape shutdown exceeded 30 seconds")?
-                    .context("market tape writer join task failed")?
-                    .map_err(|_| anyhow::anyhow!("market tape writer thread panicked"))?;
+                match tokio::time::timeout_at(
+                    deadline,
+                    tokio::task::spawn_blocking(move || join.join()),
+                )
+                .await
+                {
+                    Ok(Ok(Ok(()))) => {}
+                    result => failures.push(format!(
+                        "{} {}: stage=writer_join {result:?}",
+                        stream.feed.as_str(),
+                        stream.symbol
+                    )),
+                }
             }
             let archive_jobs = std::mem::take(&mut *stream.archive_jobs.lock().unwrap());
             for archive_job in archive_jobs {
-                tokio::time::timeout_at(
+                match tokio::time::timeout_at(
                     deadline,
                     tokio::task::spawn_blocking(move || archive_job.join()),
                 )
                 .await
-                .context("market tape shutdown exceeded 30 seconds")?
-                .context("market tape archive join task failed")?
-                .map_err(|_| anyhow::anyhow!("market tape archive thread panicked"))??;
+                {
+                    Ok(Ok(Ok(Ok(())))) => {}
+                    result => failures.push(format!(
+                        "{} {}: stage=archive_join {result:?}",
+                        stream.feed.as_str(),
+                        stream.symbol
+                    )),
+                }
             }
         }
         ensure!(
@@ -3308,6 +3408,7 @@ fn cleanup_expired_verified_segments_locked(
         Utc::now() - chrono::Duration::days(i64::try_from(retention_days).unwrap_or(i64::MAX));
     let mut pending = vec![root.to_path_buf()];
     let mut manifests = Vec::new();
+    let mut deletion_markers = Vec::new();
     while let Some(directory) = pending.pop() {
         for entry in fs::read_dir(&directory)? {
             let entry = entry?;
@@ -3319,12 +3420,39 @@ fn cleanup_expired_verified_segments_locked(
                 .is_some_and(|name| name.ends_with(".manifest.json"))
             {
                 manifests.push(entry.path());
+            } else if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.ends_with(".retention-delete.json"))
+            {
+                deletion_markers.push(entry.path());
             }
+        }
+    }
+    for marker_path in deletion_markers {
+        let name = marker_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .context("invalid market tape retention marker name")?;
+        let stem = name
+            .strip_suffix(".retention-delete.json")
+            .context("invalid market tape retention marker suffix")?;
+        let gzip_path = marker_path.with_file_name(format!("{stem}.market-tape-v1.gz"));
+        if gzip_path.exists() {
+            fs::remove_file(&gzip_path)?;
+        }
+        fs::remove_file(&marker_path)?;
+        if let Some(parent) = marker_path.parent() {
+            File::open(parent)?.sync_data()?;
         }
     }
     for manifest_path in manifests {
         let manifest: MarketTapeSegmentManifestV1 =
             serde_json::from_slice(&fs::read(&manifest_path)?)?;
+        ensure!(
+            manifest.schema_version == "market_tape_segment_manifest.v1",
+            "unsupported market tape segment manifest"
+        );
         if manifest.closed_at >= cutoff {
             continue;
         }
@@ -3336,17 +3464,65 @@ fn cleanup_expired_verified_segments_locked(
             .strip_suffix(".manifest.json")
             .context("invalid market tape manifest suffix")?;
         let gzip_path = manifest_path.with_file_name(format!("{stem}.market-tape-v1.gz"));
+        if !gzip_path.exists() {
+            // Retention used to remove the verified gzip before its manifest.
+            // A shutdown between those two operations leaves only metadata for
+            // an already expired segment. Preserve that evidence under an
+            // explicit quarantine name instead of blocking every future open
+            // or silently treating it as a readable segment.
+            let quarantined =
+                manifest_path.with_file_name(format!("{stem}.retention-orphan.json"));
+            ensure!(
+                !quarantined.exists(),
+                "market tape retention quarantine already exists"
+            );
+            fs::rename(&manifest_path, &quarantined)?;
+            if let Some(parent) = quarantined.parent() {
+                File::open(parent)?.sync_data()?;
+            }
+            warn!(
+                event_code = "market.tape.retention_orphan_quarantined",
+                manifest = %quarantined.display(),
+                "quarantined expired market tape metadata after interrupted retention cleanup"
+            );
+            continue;
+        }
+        verify_published_gzip_identity(&gzip_path, &manifest)?;
+        let deletion_marker =
+            manifest_path.with_file_name(format!("{stem}.retention-delete.json"));
         ensure!(
-            gzip_path.exists(),
-            "expired market tape manifest has no gzip"
+            !deletion_marker.exists(),
+            "market tape retention deletion marker already exists"
         );
-        let _ = load_closed_segment(&gzip_path)?;
+        fs::rename(&manifest_path, &deletion_marker)?;
+        if let Some(parent) = deletion_marker.parent() {
+            File::open(parent)?.sync_data()?;
+        }
         fs::remove_file(&gzip_path)?;
-        fs::remove_file(&manifest_path)?;
-        if let Some(parent) = manifest_path.parent() {
+        fs::remove_file(&deletion_marker)?;
+        if let Some(parent) = deletion_marker.parent() {
             File::open(parent)?.sync_data()?;
         }
     }
+    Ok(())
+}
+
+fn verify_published_gzip_identity(
+    gzip_path: &Path,
+    manifest: &MarketTapeSegmentManifestV1,
+) -> anyhow::Result<()> {
+    ensure!(
+        manifest.schema_version == "market_tape_segment_manifest.v1",
+        "unsupported market tape segment manifest"
+    );
+    ensure!(
+        fs::metadata(gzip_path)?.len() == manifest.gzip_bytes,
+        "expired market tape gzip length mismatch"
+    );
+    ensure!(
+        sha256_file(gzip_path)? == manifest.gzip_sha256,
+        "expired market tape gzip checksum mismatch"
+    );
     Ok(())
 }
 
@@ -3354,6 +3530,131 @@ fn cleanup_expired_verified_segments_locked(
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    async fn shutdown_fixture() -> (
+        PathBuf,
+        MarketTapeSet,
+        MarketTapeGuard,
+        MarketTapeReader,
+        MarketFrameIdentityV1,
+    ) {
+        let root = std::env::temp_dir().join(format!(
+            "market-tape-shutdown-race-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let (set, guard) = MarketTapeSet::open(
+            MarketTapeSettings {
+                root: root.clone(),
+                minimum_free_disk_bytes: 1,
+                ..MarketTapeSettings::default()
+            },
+            ProcessIdentity::with_ids("test", "session", "run"),
+        )
+        .unwrap();
+        let ingress = set.ingress(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+        let generation = ingress.start_generation().await.unwrap();
+        let identity = ingress
+            .append(
+                generation,
+                Utc::now(),
+                MarketFrameSourceV1::WebSocket,
+                RawMarketPayload::Text(b"test".to_vec()),
+            )
+            .await
+            .unwrap();
+        let mut reader = set.reader(MarketFeedKind::BookTicker, "BTCUSDT").unwrap();
+        reader.next_committed().await.unwrap().unwrap();
+        (root, set, guard, reader, identity)
+    }
+
+    #[tokio::test]
+    async fn shutdown_final_ack_between_check_and_wait_is_not_lost() {
+        let (root, set, guard, mut reader, identity) = shutdown_fixture().await;
+        let state = set
+            .ingress(MarketFeedKind::BookTicker, "BTCUSDT")
+            .unwrap()
+            .state;
+        *state.shutdown_after_drain_check.lock().unwrap() = Some(Box::new(move || {
+            reader.ack_consumed(&identity).unwrap();
+            reader.flush_checkpoint().unwrap();
+        }));
+        let result = tokio::time::timeout(Duration::from_millis(500), guard.shutdown()).await;
+        // Always stop the isolated writer, even when the assertion below is red.
+        if result.is_err() {
+            state.fail(MarketTapeFailureKind::Shutdown, "test cleanup");
+            if let Some(join) = state.join.lock().unwrap().take() {
+                join.join().unwrap();
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+        result
+            .expect("final ack was lost: drained writer waited without another notification")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn shutdown_real_drain_timeout_preserves_feed_stage_and_cursors() {
+        let (root, set, guard, _reader, _) = shutdown_fixture().await;
+        // Own the real thread join in this timeout fixture: the production
+        // guard's deadline is deliberately exhausted, not a cleanup guarantee.
+        let state = set
+            .ingress(MarketFeedKind::BookTicker, "BTCUSDT")
+            .unwrap()
+            .state;
+        let writer = state.join.lock().unwrap().take().unwrap();
+        tokio::time::pause();
+        let error = guard.shutdown().await.unwrap_err().to_string();
+        tokio::time::resume();
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::task::spawn_blocking(move || writer.join()),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert!(error.contains("stage=drain"), "{error}");
+        assert!(
+            error.contains("book_ticker") && error.contains("BTCUSDT"),
+            "{error}"
+        );
+        assert!(
+            error.contains("received=1, durable=1, consumed=0"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn research_archive_visitor_rejects_active_and_truncated_input() {
+        assert!(
+            visit_archived_market_frames(
+                Path::new("active.market-tape-v1"),
+                MarketFeedKind::AggTrade,
+                "BTCUSDT",
+                |_| Ok(())
+            )
+            .is_err()
+        );
+        let mut called = false;
+        assert!(
+            visit_verified_market_bytes(
+                b"MKTAPE01".to_vec(),
+                MarketFeedKind::AggTrade,
+                "BTCUSDT",
+                &mut |_| {
+                    called = true;
+                    Ok(())
+                }
+            )
+            .is_err()
+        );
+        assert!(!called);
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_ingress_sequences_follow_persisted_order() {
@@ -3941,6 +4242,113 @@ mod tests {
         let record = reader.next_record().await.unwrap().unwrap();
         assert_eq!(record.kind, MarketRawRecordKindV1::GenerationEnded);
         guard.shutdown().await.unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn retention_cleanup_quarantines_expired_manifest_when_gzip_is_already_gone() {
+        let root = std::env::temp_dir().join(format!(
+            "market-tape-retention-orphan-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let closed = root.join("book_ticker/BTCUSDT/closed");
+        fs::create_dir_all(&closed).unwrap();
+        let stem = "segment-000001-20200101T000000.000Z-00000000000000000001";
+        let manifest_path = closed.join(format!("{stem}.manifest.json"));
+        let quarantined_path = closed.join(format!("{stem}.retention-orphan.json"));
+        let manifest = MarketTapeSegmentManifestV1 {
+            schema_version: "market_tape_segment_manifest.v1".to_string(),
+            feed: MarketFeedKind::BookTicker,
+            symbol: "BTCUSDT".to_string(),
+            raw_bytes: 123,
+            raw_sha256: "raw".to_string(),
+            gzip_bytes: 45,
+            gzip_sha256: "gzip".to_string(),
+            closed_at: Utc::now() - chrono::Duration::days(8),
+            last_sequence: Some(1),
+            last_generation: Some(1),
+            last_data_generation: Some(1),
+            last_received_at_ms: Some(1),
+            segment_epoch: Some(1),
+        };
+        let bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+        fs::write(&manifest_path, &bytes).unwrap();
+
+        cleanup_expired_verified_segments(&root, 7).unwrap();
+
+        assert!(!manifest_path.exists());
+        assert_eq!(fs::read(quarantined_path).unwrap(), bytes);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn retention_cleanup_finishes_an_interrupted_delete_marker() {
+        let root = std::env::temp_dir().join(format!(
+            "market-tape-retention-delete-marker-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let closed = root.join("book_ticker/BTCUSDT/closed");
+        fs::create_dir_all(&closed).unwrap();
+        let stem = "segment-000001-20200101T000000.000Z-00000000000000000001";
+        let marker = closed.join(format!("{stem}.retention-delete.json"));
+        fs::write(&marker, b"verified deletion intent").unwrap();
+
+        cleanup_expired_verified_segments(&root, 7).unwrap();
+
+        assert!(!marker.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn retention_cleanup_verifies_published_gzip_identity_without_reinflating() {
+        let root = std::env::temp_dir().join(format!(
+            "market-tape-retention-gzip-identity-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let closed = root.join("book_ticker/BTCUSDT/closed");
+        fs::create_dir_all(&closed).unwrap();
+        let stem = "segment-000001-20200101T000000.000Z-00000000000000000001";
+        let manifest_path = closed.join(format!("{stem}.manifest.json"));
+        let gzip_path = closed.join(format!("{stem}.market-tape-v1.gz"));
+        // Publication already proved that gzip decodes to raw_sha256. On
+        // retention, matching the immutable compressed length and digest is
+        // sufficient and avoids inflating every old 256 MiB partition during
+        // process startup.
+        let published_gzip = b"published-and-previously-verified-gzip";
+        fs::write(&gzip_path, published_gzip).unwrap();
+        let manifest = MarketTapeSegmentManifestV1 {
+            schema_version: "market_tape_segment_manifest.v1".to_string(),
+            feed: MarketFeedKind::BookTicker,
+            symbol: "BTCUSDT".to_string(),
+            raw_bytes: 268_435_456,
+            raw_sha256: "verified-at-publication".to_string(),
+            gzip_bytes: published_gzip.len() as u64,
+            gzip_sha256: sha256_hex(published_gzip),
+            closed_at: Utc::now() - chrono::Duration::days(8),
+            last_sequence: Some(1),
+            last_generation: Some(1),
+            last_data_generation: Some(1),
+            last_received_at_ms: Some(1),
+            segment_epoch: Some(1),
+        };
+        fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+
+        cleanup_expired_verified_segments(&root, 7).unwrap();
+
+        assert!(!manifest_path.exists());
+        assert!(!gzip_path.exists());
         fs::remove_dir_all(root).unwrap();
     }
 }

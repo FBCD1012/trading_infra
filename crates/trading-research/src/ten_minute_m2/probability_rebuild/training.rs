@@ -1,14 +1,14 @@
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use serde::{Deserialize, Serialize};
 
 use crate::oos_kernel::sha256_hex;
 
 use super::{
-    PROBABILITY_REBUILD_SCHEMA_VERSION, RebuiltProbabilityArtifactV1, predict_rebuilt_probability,
-    validate_rebuilt_probability_artifact,
+    predict_rebuilt_probability, validate_rebuilt_probability_artifact,
+    RebuiltProbabilityArtifactV1, PROBABILITY_REBUILD_SCHEMA_VERSION,
 };
 use crate::ten_minute_m2::training::fit_logistic;
-use crate::ten_minute_m2::{M2DatasetRow, M2Phase, M2ProbabilityMetrics, m2_probability_metrics};
+use crate::ten_minute_m2::{m2_probability_metrics, M2DatasetRow, M2Phase, M2ProbabilityMetrics};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProbabilityRebuildTrainingConfig {

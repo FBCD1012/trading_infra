@@ -5,22 +5,22 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     oos_kernel::{canonical_serialized_bytes, sha256_prefixed},
     oos_lifecycle::OosRuntimeLayout,
     ten_minute_m2::{
-        M2_LIVE_SCHEMA_VERSION, M2Candidate, M2LiveOutcome, M2Phase, load_m2_live_state,
+        load_m2_live_state, M2Candidate, M2LiveOutcome, M2Phase, M2_LIVE_SCHEMA_VERSION,
     },
 };
 use trading_infra::storage::atomic_file::{self, Durability, WritePolicy};
 
 use super::{
+    m4_probability_diagnostics, predict_m4_dual_head_probability, validate_m4_dual_head_model,
     M4DualHeadDatasetRow, M4DualHeadProbabilityModel, M4ProbabilityDiagnostics, M4RecoveryQuality,
-    M4ScoredRow, m4_probability_diagnostics, predict_m4_dual_head_probability,
-    validate_m4_dual_head_model,
+    M4ScoredRow,
 };
 
 pub const M4_FUTURE_IDENTITY_FILE: &str = "m4_future_oos_identity_v1.json";

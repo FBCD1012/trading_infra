@@ -1,11 +1,11 @@
 //! Research-only causal fold contracts for reconstructed historical windows.
 use crate::{
-    raw_joint_model::{Window, evidence, fit_bases, sha},
+    raw_joint_model::{evidence, fit_bases, sha, Window},
     raw_path_model::PhaseRow,
 };
-use anyhow::{Result, ensure};
+use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::{

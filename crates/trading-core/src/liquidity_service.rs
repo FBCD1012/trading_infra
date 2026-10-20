@@ -150,6 +150,8 @@ pub struct AggTradeSnapshot {
     pub exchange_event_time: Option<DateTime<Utc>>,
     pub transaction_time: Option<DateTime<Utc>>,
     pub local_received_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub committed_frame: Option<crate::market_ingress::CommittedMarketFrameEvidenceV1>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -221,13 +223,78 @@ pub struct LiquiditySnapshotPayloadV1 {
     pub is_execution_grade: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AggTradeTransportV1 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ingestion: Option<AggTradeIngestionV1>,
     pub schema_version: String,
     pub observed_at_ms: i64,
     pub connected: bool,
     pub connected_at_ms: Option<i64>,
     pub outage_started_ms: Option<i64>,
+}
+
+/// Evidence about locally observed processing, not proof of remote exchange silence.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AggTradeIngestionV1 {
+    pub schema_version: String,
+    pub observed_at_ms: i64,
+    pub received_sequence: u64,
+    pub durable_sequence: u64,
+    pub consumed_sequence: u64,
+    pub runtime_queue_frames: usize,
+    pub applied_trade_id: Option<u64>,
+    pub gap_count: u64,
+    pub parse_rejections: u64,
+    pub healthy: bool,
+}
+impl AggTradeIngestionV1 {
+    pub fn caught_up(&self, now: i64, trade_id: Option<u64>) -> bool {
+        self.schema_version == "agg_trade_ingestion.v1"
+            && self.healthy
+            && self.observed_at_ms <= now
+            && now - self.observed_at_ms <= 2000
+            && self.received_sequence > 0
+            && self.received_sequence == self.durable_sequence
+            && self.durable_sequence == self.consumed_sequence
+            && self.runtime_queue_frames == 0
+            && trade_id.is_some()
+            && self.applied_trade_id == trade_id
+    }
+}
+#[cfg(test)]
+mod ingestion_tests {
+    use super::*;
+    #[test]
+    fn observed_quiet_requires_fresh_drained_known_evidence() {
+        let good = AggTradeIngestionV1 {
+            schema_version: "agg_trade_ingestion.v1".into(),
+            observed_at_ms: 10000,
+            received_sequence: 42,
+            durable_sequence: 42,
+            consumed_sequence: 42,
+            runtime_queue_frames: 0,
+            applied_trade_id: Some(100),
+            gap_count: 0,
+            parse_rejections: 0,
+            healthy: true,
+        };
+        assert!(good.caught_up(10500, Some(100)));
+        for i in 0..6 {
+            let mut bad = good.clone();
+            match i {
+                0 => bad.durable_sequence = 41,
+                1 => bad.consumed_sequence = 41,
+                2 => bad.runtime_queue_frames = 1,
+                3 => bad.healthy = false,
+                4 => bad.observed_at_ms = 0,
+                _ => bad.applied_trade_id = None,
+            }
+            assert!(!bad.caught_up(10500, Some(100)));
+        }
+        assert!(!good.caught_up(9999, Some(100)));
+        assert!(!good.caught_up(10500, Some(101)));
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

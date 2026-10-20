@@ -218,6 +218,10 @@ fn snapshot_policy() -> LiquiditySnapshotPolicy {
 
 fn unready_wall_snapshot(now_ms: i64) -> LiquidityApiSnapshotV2 {
     LiquidityApiSnapshotV2 {
+        trade_input: None,
+        aggregate_depth: None,
+        adaptive_depth: None,
+        near_book: None,
         schema_version: "liquidity_api_snapshot.v2".to_owned(),
         generated_at: chrono::DateTime::from_timestamp_millis(now_ms).unwrap_or_else(Utc::now),
         symbol: "BTCUSDT".to_owned(),

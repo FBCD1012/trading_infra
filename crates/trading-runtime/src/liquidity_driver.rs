@@ -536,6 +536,8 @@ pub async fn watch(
             return Err(error.into());
         }
     };
+    let (analysis_shutdown_tx, analysis_shutdown_rx) = std::sync::mpsc::channel();
+    let (analysis_finish_tx, analysis_finish_rx) = std::sync::mpsc::channel();
     let analysis_result = crate::liquidity_analysis_worker::OrderedAnalysisWorker::start(
         crate::liquidity_depth_analysis::DepthAnalysisState {
             delta: Default::default(),
@@ -556,7 +558,9 @@ pub async fn watch(
         4096,
         64,
         crate::liquidity_depth_analysis::DepthAnalysisState::reset,
-        crate::liquidity_depth_analysis::DepthAnalysisState::finish,
+        move |state| {
+            let _ = analysis_finish_tx.send(state.finish_checked());
+        },
         analysis_failure_observer(),
     );
     let analysis_worker = require_started(
@@ -807,7 +811,7 @@ pub async fn watch(
                             continue;
                         }
                     };
-                    if depth_resync.in_flight() || journaled_depth_snapshot_pending {
+                    if depth_resync.should_buffer_updates(journaled_depth_snapshot_pending) {
                         depth_resync.buffer_update(update);
                         continue;
                     }
@@ -840,7 +844,8 @@ pub async fn watch(
                                 let bids: std::sync::Arc<[trading_infra::orderbook::OrderBookLevel]> = book.bids().into();
                                 let asks: std::sync::Arc<[trading_infra::orderbook::OrderBookLevel]> = book.asks().into();
                                 previous_book_levels = Some((bids.clone(), asks.clone()));
-                                let transport_connected = trade_observer_driver.transport_snapshot().connected;
+                                let mut trade_transport = trade_observer_driver.transport_snapshot();
+                                let transport_connected = trade_transport.connected;
                                 let gap_free = !agg_trade_recovery_cursor.has_gap();
                                 let interval_complete = trade_rx.is_empty() && transport_connected && gap_free;
                                 // Market silence is not a transport failure. The
@@ -848,10 +853,23 @@ pub async fn watch(
                                 // reconnect state; attribution only needs that
                                 // transport continuity plus a gap-free tape.
                                 let stream_healthy = transport_connected && gap_free;
+                                if let Some(evidence) = trade_transport.ingestion.as_mut() {
+                                    // Keep its original clock/cursors. A later empty
+                                    // queue must not refresh an older receipt.
+                                    evidence.runtime_queue_frames = evidence.runtime_queue_frames.max(trade_rx.len());
+                                    evidence.healthy &= stream_healthy && !agg_trade_rest_in_flight
+                                        && tape_boundary_rx.is_empty();
+                                }
+                                let trade_connection_ms = trade_transport.connected_at_ms;
                                 let execution_until_ms = tape_metadata.transaction_time_ms.or(tape_metadata.exchange_event_time_ms);
                                 let input = crate::liquidity_depth_analysis::DepthAnalysisInput {
+                                    aggregate_depth_event_at_ms: tape_metadata.exchange_event_time_ms.filter(|event_ms| {
+                                        book.matches_applied_depth(tape_metadata.final_update_id, *event_ms, tape_metadata.received_time_ms)
+                                    }),
+                                    snapshot_depth_coverage: book.snapshot_depth_coverage(),
                                     execution_since_ms: previous_depth_exchange_ms,
-                                    trade_connection_ms: trade_observer_driver.transport_snapshot().connected_at_ms,
+                                    trade_connection_ms,
+                                    trade_transport: Some(trade_transport),
                                     metadata: tape_metadata, since, old_bids, old_asks, bids, asks,
                                     book_ticker: state.latest_book_ticker.clone(),
                                     trade_stream_healthy: stream_healthy,
@@ -1076,6 +1094,21 @@ pub async fn watch(
                         "liquidity processing queues");
                     if let Some(tape) = market_tape_set.as_ref() {
                         let health = tape.health_snapshot();
+                        if let Some(stream)=health.streams.iter().find(|s|s.feed==MarketFeedKind::AggTrade) {
+                            trade_observer_driver.record_ingestion(trading_core::liquidity_service::AggTradeIngestionV1 {
+                                schema_version:"agg_trade_ingestion.v1".into(),
+                                observed_at_ms:Utc::now().timestamp_millis(),
+                                received_sequence:stream.received_sequence,
+                                durable_sequence:stream.durable_sequence,
+                                consumed_sequence:stream.consumed_sequence,
+                                runtime_queue_frames:trade_rx.len(),
+                                applied_trade_id:state.trade_buffer.last().and_then(|t|t.aggregate_trade_id),
+                                gap_count:stream.external_gaps,parse_rejections:stream.parse_rejections,
+                                healthy:stream.fatal_error.is_none() && !stream.deadline_degraded
+                                    && !agg_trade_recovery_cursor.has_gap() && !agg_trade_rest_in_flight
+                                    && tape_boundary_rx.is_empty(),
+                            });
+                        }
                         debug!(
                             event_code = "market.tape.health",
                             stream_count = health.streams.len(),
@@ -1092,8 +1125,24 @@ pub async fn watch(
                         state.needs_orderbook_resync = true;
                     }
 
+                    if policy.wall_v2.is_some() && !state.needs_orderbook_resync {
+                        if let Some(evidence) = depth_resync.coverage_refresh(
+                            state.orderbook.as_ref(), journaled_depth_snapshot_pending,
+                            state.last_resync_attempt.elapsed(),
+                        ) {
+                            state.needs_orderbook_resync = true;
+                            tracing::info!(event_code="depth.coverage.refresh_requested",
+                                snapshot_update_id=evidence.snapshot_update_id,
+                                depth_update_id=evidence.depth_update_id,
+                                mid_price=evidence.mid_price, radius_bps=evidence.radius_bps,
+                                bid_floor_price=evidence.bid_floor_price,
+                                ask_ceiling_price=evidence.ask_ceiling_price,
+                                "certified range exhausted; requesting budgeted snapshot and delta rebridge");
+                        }
+                    }
+
                     let resync_delay = depth_resync_delay_for_failure(state.orderbook_resync_failures);
-                    if state.needs_orderbook_resync && !depth_resync.in_flight() && state.last_resync_attempt.elapsed() >= resync_delay {
+                    if state.needs_orderbook_resync && depth_resync.can_start_request(journaled_depth_snapshot_pending) && state.last_resync_attempt.elapsed() >= resync_delay {
                         state.last_resync_attempt = Instant::now();
                         // Never publish the old book as execution-grade during recovery.
                         state.orderbook = None;
@@ -1293,11 +1342,16 @@ pub async fn watch(
                 Err(error) => warn!("Path Risk V2 worker shutdown task failed: {error}"),
             }
         }
-        match tokio::task::spawn_blocking(move || analysis_worker.shutdown()).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => warn!("liquidity analysis shutdown failed: {error:#}"),
-            Err(error) => warn!("liquidity analysis shutdown task failed: {error}"),
+        let analysis_result = tokio::task::spawn_blocking(move || {
+            analysis_worker.shutdown_with_finish_result(analysis_finish_rx)
+        })
+        .await
+        .map_err(anyhow::Error::from)
+        .and_then(|result| result);
+        if let Err(error) = &analysis_result {
+            warn!("liquidity analysis shutdown failed: {error:#}");
         }
+        let _ = analysis_shutdown_tx.send(analysis_result);
     });
 
     Ok(LiquidityWatchHandle::new(
@@ -1313,7 +1367,8 @@ pub async fn watch(
             storage_maintenance,
             storage_maintenance_task,
             market_tape_guard,
-        ),
+        )
+        .with_analysis_shutdown_result(analysis_shutdown_rx),
     )
     .with_trade_observer(trade_observer)
     .with_feed_observers(feed_observers)
@@ -1391,6 +1446,10 @@ fn wall_v2_api_snapshot(
 ) -> LiquidityApiSnapshotV2 {
     let mut snapshot = state.wall_v2.as_ref().map_or_else(
         || LiquidityApiSnapshotV2 {
+            trade_input: None,
+            aggregate_depth: None,
+            adaptive_depth: None,
+            near_book: None,
             schema_version: "liquidity_api_snapshot.v2".into(),
             generated_at: Utc::now(),
             symbol: symbol.into(),

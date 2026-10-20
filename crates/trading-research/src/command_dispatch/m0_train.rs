@@ -5,7 +5,7 @@ use std::{
 
 use anyhow::Context;
 use trading_core::{
-    ten_minute_m0_model::{M0ModelKind, validate_m0_model},
+    ten_minute_m0_model::{validate_m0_model, M0ModelKind},
     ten_minute_m0_probability::M0InternalFeature,
     ten_minute_m0_validation::M0ValidationRequirements,
 };

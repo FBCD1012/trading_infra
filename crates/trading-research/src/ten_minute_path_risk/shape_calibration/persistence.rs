@@ -1,10 +1,10 @@
 use std::path::Path;
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use serde::Serialize;
 use trading_infra::storage::{atomic_json, directory_publish::publish_new_directory};
 
-use super::{PATH_SHAPE_CALIBRATION_SCHEMA_VERSION, PathShapeCalibrationOutput};
+use super::{PathShapeCalibrationOutput, PATH_SHAPE_CALIBRATION_SCHEMA_VERSION};
 
 pub fn persist_path_shape_calibration_atomic(
     output_dir: &Path,

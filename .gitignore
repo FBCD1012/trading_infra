@@ -20,6 +20,8 @@
 /artifacts/risk_reports/
 /artifacts/storage_archives/
 /artifacts/ten_minute_m0/
+/artifacts/trade_wall_models_v1_*/
+/artifacts/trade_wall_models_v2_*/
 __pycache__/
 *.log
 *.tmp

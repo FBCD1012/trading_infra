@@ -11,7 +11,7 @@ use crate::websocket_transport::{
     ConnectionEstablishedHook, connect_binance_websocket_with_heartbeat,
     notify_connection_established,
 };
-use trading_core::market_data::Candle;
+use trading_core::{market_data::Candle, market_ingress::CommittedMarketFrameEvidenceV1};
 
 pub const FUTURES_MARKET_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const SPOT_MARKET_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -104,6 +104,8 @@ pub struct AggTradeEvent {
     pub trade_time: i64,
     #[serde(skip, default = "Utc::now")]
     pub local_received_at: chrono::DateTime<Utc>,
+    #[serde(skip, default)]
+    pub committed_frame: Option<CommittedMarketFrameEvidenceV1>,
 }
 
 /// Complete exchange evidence required to attribute a visible depth reduction

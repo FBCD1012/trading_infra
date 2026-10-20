@@ -24,8 +24,8 @@ use crate::{
             ArtifactAcceptanceConfigV1, JointPathReportProvenanceV1, JointPathTrainingReportV1,
         },
         training::{
-            JOINT_PATH_TRAINING_FEATURE_NAMES_V2, JointPathTrainingConfigV1, V5ComparisonSampleV1,
-            train_joint_path_candidate,
+            train_joint_path_candidate, JointPathTrainingConfigV1, V5ComparisonSampleV1,
+            JOINT_PATH_TRAINING_FEATURE_NAMES_V2,
         },
         walk_forward::PurgedWalkForwardConfigV1,
     },

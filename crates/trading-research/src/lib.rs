@@ -45,6 +45,7 @@ pub mod historical_tree_fusion;
 pub mod historical_walkforward;
 pub mod joint_microstructure_rebuild;
 pub mod live_range_depth;
+pub mod live_canonical_evidence;
 pub mod microstructure_evidence;
 pub mod microstructure_evidence_display;
 pub mod microstructure_evidence_live;

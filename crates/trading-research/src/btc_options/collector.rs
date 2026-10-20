@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use trading_infra::binance_options_rest::{
     OptionBlockTradeWire, OptionMarkWire, OptionOpenInterestWire, OptionTickerWire,
     OptionsExchangeInfo,
@@ -14,12 +14,12 @@ use trading_infra::{
 };
 
 use super::{
-    BTC_OPTIONS_CONTRACT_SCHEMA_V1, BTC_OPTIONS_QUOTE_SCHEMA_V1, BtcOptionContractV1,
-    BtcOptionQuoteV1, BtcOptionTradeInputV1, LargeTradeSourceV1, OptionTypeV1,
     analysis::{
-        BtcOptionsPortraitV1, NearSpotExpiryChainV1, OptionsPortraitPolicyV1,
-        build_options_portrait, derive_near_spot_chains,
+        build_options_portrait, derive_near_spot_chains, BtcOptionsPortraitV1,
+        NearSpotExpiryChainV1, OptionsPortraitPolicyV1,
     },
+    BtcOptionContractV1, BtcOptionQuoteV1, BtcOptionTradeInputV1, LargeTradeSourceV1, OptionTypeV1,
+    BTC_OPTIONS_CONTRACT_SCHEMA_V1, BTC_OPTIONS_QUOTE_SCHEMA_V1,
 };
 
 #[derive(Debug, Clone, PartialEq)]

@@ -1,14 +1,14 @@
 //! Prospective frozen RAW Path interaction OOS; no model fitting or trading.
 use crate::{
     fixed_joint_model::FrozenPath,
-    raw_joint_model::{Evidence, Window, probability_metrics, sha},
+    raw_joint_model::{probability_metrics, sha, Evidence, Window},
     raw_path_model::PhaseRow,
-    ten_minute_m2::{FrozenM2ProbabilityModel, M2Candidate, validate_m2_model},
+    ten_minute_m2::{validate_m2_model, FrozenM2ProbabilityModel, M2Candidate},
     vision_m0_replay::pre_t0_volatility,
 };
-use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use anyhow::{ensure, Context, Result};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -19,10 +19,10 @@ use std::{
 use trading_core::{
     liquidity_service::AggTradeSnapshot,
     path_structure_raw_v2::{
-        PATH_STRUCTURE_RAW_COLLECTOR_PROTOCOL_V3, PATH_STRUCTURE_RAW_SCHEMA_V2,
         PathStructureRawObservationV2 as Observation, PathStructureRawTrajectoryPointV2 as Point,
+        PATH_STRUCTURE_RAW_COLLECTOR_PROTOCOL_V3, PATH_STRUCTURE_RAW_SCHEMA_V2,
     },
-    raw_joint_probability::{LogisticModel, fusion_feature_names, fusion_features},
+    raw_joint_probability::{fusion_feature_names, fusion_features, LogisticModel},
     raw_path_features::prefix_features,
 };
 use trading_infra::{
@@ -49,11 +49,56 @@ pub fn build_sha() -> String {
         include_bytes!("../../trading-core/src/raw_path_features.rs").as_slice(),
         include_bytes!("../../trading-core/src/raw_joint_probability.rs").as_slice(),
         include_bytes!("fixed_joint_model.rs").as_slice(),
+        include_bytes!("dynamic_joint_live/features.rs").as_slice(),
+        include_bytes!("dynamic_joint_live/bundle.rs").as_slice(),
+        include_bytes!("dynamic_joint_live/recorder.rs").as_slice(),
+        include_bytes!("dynamic_joint_live/model.rs").as_slice(),
+        include_bytes!("available_trade_live.rs").as_slice(),
+        include_bytes!("available_joint_data.rs").as_slice(),
+        include_bytes!("observable_depth_training.rs").as_slice(),
+        include_bytes!("live_range_depth.rs").as_slice(),
+        include_bytes!("historical_dynamic_enhancement.rs").as_slice(),
+        include_bytes!("dynamic_wall_gate.rs").as_slice(),
         include_bytes!("../../trading-infra/src/path_structure_sources.rs").as_slice(),
     ] {
         digest.update(source);
     }
     format!("{:x}", digest.finalize())
+}
+
+pub fn collection_identity(artifact_path: &Path) -> Result<Value> {
+    Ok(json!({
+        "schema_version": PROTOCOL,
+        "model_sha256": sha(artifact_path)?,
+        "build_sha": build_sha(),
+        "variant": "interactive_path",
+        "calibrated": false,
+        "grace_ms": GRACE_MS,
+        "deadline_ms": DEADLINE_MS,
+        "maximum_point_trade_age_ms": MAXIMUM_POINT_TRADE_AGE_MS,
+        "input_policy": "trade_stream_transport_and_continuity.v1",
+        "symbol": "BTCUSDT",
+        "m0_mode": "cached_closed_minutes_or_causal_trade_reconstruction",
+        "interior_quiet_policy": "local_observed_drained_stream_v1",
+        "actionable": false
+    }))
+}
+
+pub fn collection_generation_key(artifact_path: &Path) -> Result<String> {
+    let identity = collection_identity(artifact_path)?;
+    let model = identity["model_sha256"]
+        .as_str()
+        .context("collection identity model SHA missing")?;
+    let build = identity["build_sha"]
+        .as_str()
+        .context("collection identity build SHA missing")?;
+    ensure!(
+        [model, build].iter().all(|value| {
+            value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }),
+        "COLLECTION_GENERATION_IDENTITY_INVALID"
+    );
+    Ok(format!("model-{model}-build-{build}"))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -71,17 +116,29 @@ pub struct FrozenJoint {
 }
 impl FrozenJoint {
     pub fn load(path: &Path) -> Result<Self> {
+        let shape: Value = atomic_json::read(path)?;
+        if shape["schema_version"] == crate::dynamic_joint_live::bundle::SCHEMA {
+            return Ok(crate::dynamic_joint_live::bundle::FrozenDynamic::load(path)?.base);
+        }
+        if shape["schema_version"] == crate::available_trade_live::SCHEMA {
+            return Ok(crate::available_trade_live::FrozenTrade::load(path)?.base);
+        }
         let value: Self = atomic_json::read(path)?;
         value.validate()?;
         Ok(value)
     }
     pub fn validate(&self) -> Result<()> {
+        let single = self.schema_version == "matched_direction_path_joint.v1";
         ensure!(
-            self.schema_version == "fixed_direction_path_joint.v1"
+            (single || self.schema_version == "fixed_direction_path_joint.v1")
                 && !self.actionable
                 && !self.release_ready
-                && self.variant_order == ["no_path", "additive_path", "interactive_path"]
-                && self.models.len() == 3,
+                && if single {
+                    self.variant_order == ["interactive_path"] && self.models.len() == 1
+                } else {
+                    self.variant_order == ["no_path", "additive_path", "interactive_path"]
+                        && self.models.len() == 3
+                },
             "invalid fixed joint artifact"
         );
         validate_m2_model(&self.m2)?;
@@ -94,7 +151,9 @@ impl FrozenJoint {
         );
         for (i, m) in self.models.iter().enumerate() {
             m.validate()?;
-            let expected = if i == 0 {
+            let expected = if single {
+                fusion_feature_names(true)
+            } else if i == 0 {
                 vec!["logit_m2".to_string(), "logit_m3".to_string()]
             } else {
                 fusion_feature_names(i == 2)
@@ -109,6 +168,9 @@ impl FrozenJoint {
             "invalid artifact cutoff clocks"
         );
         Ok(())
+    }
+    pub fn interactive(&self) -> &LogisticModel {
+        self.models.last().expect("validated joint model")
     }
     pub fn cutoff(&self) -> i64 {
         self.calibrated_through_ms
@@ -178,6 +240,12 @@ pub fn merge_trades(
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PhaseSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_trade_features: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_trade_rejection: Option<String>,
+    #[serde(default)]
+    pub observed_ingestion: Option<trading_core::liquidity_service::AggTradeIngestionV1>,
     pub input_received_at_ms: i64,
     pub phase: i64,
     pub feature_as_of_ms: i64,
@@ -211,7 +279,11 @@ pub struct Prediction {
     pub p2: f64,
     pub p3: f64,
     pub path_features: Vec<f64>,
-    pub no_path_probability: f64,
+    pub no_path_probability: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_inputs: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_input_rejection: Option<String>,
     pub interactive_probability: f64,
     pub calibrated: bool,
     pub actionable: bool,
@@ -270,6 +342,8 @@ pub(crate) fn durable_append<T: Serialize>(
 }
 
 struct Active {
+    last_point_input_received_at_ms: i64,
+    ingestion_counters: Option<(u64, u64)>,
     source_run_id: Option<String>,
     connected_at_ms: i64,
     m0_source_tier: String,
@@ -281,6 +355,7 @@ struct Active {
 }
 pub struct JointOos {
     clock: Option<fn() -> i64>,
+    collection_only: bool,
     pub artifact: FrozenJoint,
     pub model_sha256: String,
     pub build: String,
@@ -311,12 +386,37 @@ impl JointOos {
         session: String,
         run: String,
     ) -> Result<Self> {
+        Self::open_mode(artifact_path, output, now, session, run, false)
+    }
+    pub fn open_collection(
+        artifact_path: &Path,
+        output: &Path,
+        now: i64,
+        session: String,
+        run: String,
+    ) -> Result<Self> {
+        Self::open_mode(artifact_path, output, now, session, run, true)
+    }
+    fn open_mode(
+        artifact_path: &Path,
+        output: &Path,
+        now: i64,
+        session: String,
+        run: String,
+        collection_only: bool,
+    ) -> Result<Self> {
         let artifact = FrozenJoint::load(artifact_path)?;
         ensure!(now > artifact.cutoff(), "ARTIFACT_CUTOFF_NOT_PRIOR");
-        let hash = sha(artifact_path)?;
-        let build = build_sha();
+        let identity = collection_identity(artifact_path)?;
+        let hash = identity["model_sha256"]
+            .as_str()
+            .context("collection identity model SHA missing")?
+            .to_string();
+        let build = identity["build_sha"]
+            .as_str()
+            .context("collection identity build SHA missing")?
+            .to_string();
         fs::create_dir_all(output)?;
-        let identity = json!({"schema_version":PROTOCOL,"model_sha256":hash,"build_sha":build,"variant":"interactive_path","calibrated":false,"grace_ms":GRACE_MS,"deadline_ms":DEADLINE_MS,"maximum_point_trade_age_ms":MAXIMUM_POINT_TRADE_AGE_MS,"input_policy":"trade_stream_transport_and_continuity.v1","symbol":"BTCUSDT","m0_mode":"cached_closed_minutes_or_causal_trade_reconstruction","actionable":false});
         let ip = output.join("identity.json");
         if ip.exists() {
             let old: Value = atomic_json::read(&ip)?;
@@ -368,11 +468,24 @@ impl JointOos {
                             && s.source_generated_at_ms <= s.input_received_at_ms
                             && s.features.len() == 20
                             && s.features.iter().all(|v| v.is_finite()))
-                    && [p.p2, p.p3, p.no_path_probability, p.interactive_probability]
+                    && p.no_path_probability.is_some() == (artifact.models.len() == 3)
+                    && p.no_path_probability
+                        .is_none_or(|v| v.is_finite() && (0.0..=1.).contains(&v))
+                    && [p.p2, p.p3, p.interactive_probability]
                         .iter()
                         .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
                     && p.path_features.len() == 9
                     && p.path_features.iter().all(|v| v.is_finite())
+                    && if artifact.models.len() == 1 {
+                        p.dynamic_inputs.as_ref().is_some_and(|x| {
+                            x.len() == 103
+                                && x.iter().all(|v| v.is_finite())
+                                && x[0].to_bits() == p.interactive_probability.to_bits()
+                        }) && p.dynamic_input_rejection.is_none()
+                            || (p.dynamic_inputs.is_none() && p.dynamic_input_rejection.is_some())
+                    } else {
+                        p.dynamic_inputs.is_none() && p.dynamic_input_rejection.is_none()
+                    }
                     && p.m0_volatility_bps.is_finite()
                     && p.m0_volatility_bps > 0.
                     && p.strike_price.is_finite()
@@ -380,11 +493,12 @@ impl JointOos {
                 "OOS_RECOVERY_PREDICTION_INVALID"
             );
         }
+        let prediction_index: BTreeMap<_, _> =
+            predictions.iter().map(|p| (&p.event_id, p)).collect();
         let mut settlement_ids = std::collections::BTreeSet::new();
         for s in &settlements {
-            let p = predictions
-                .iter()
-                .find(|p| p.event_id == s.event_id)
+            let p = prediction_index
+                .get(&s.event_id)
                 .context("OOS_ORPHAN_SETTLEMENT")?;
             ensure!(
                 settlement_ids.insert(s.event_id.clone())
@@ -424,6 +538,7 @@ impl JointOos {
         let policy = CsvHeaderPolicy::WriteIfMissing;
         let result = Self {
             clock: None,
+            collection_only,
             artifact,
             model_sha256: hash,
             build,
@@ -469,7 +584,25 @@ impl JointOos {
         result.report(now)?;
         Ok(result)
     }
+    /// Call only after copying new records to the collection's durable pair files.
+    /// Ledgers and their dedup identities remain intact; only historical payloads
+    /// leave memory. Full-history evaluation is an offline operation in this mode.
+    pub fn release_collected_history(&mut self) {
+        if self.collection_only {
+            self.predictions
+                .retain(|p| !self.settlement_ledger.contains(&p.event_id));
+            self.settlements.clear();
+        }
+    }
     pub fn reject(&mut self, now: i64, reason: &str) -> Result<()> {
+        self.reject_with_evidence(now, reason, None)
+    }
+    fn reject_with_evidence(
+        &mut self,
+        now: i64,
+        reason: &str,
+        evidence: Option<Value>,
+    ) -> Result<()> {
         let window = self
             .active
             .take()
@@ -481,10 +614,10 @@ impl JointOos {
             &mut self.rejection_ledger,
             &self.output.join("rejections.csv"),
             &key,
-            &json!({"window_start_ms":window,"recorded_at_ms":now,"reason":reason,"run_id":self.run,"actionable":false}),
+            &json!({"window_start_ms":window,"recorded_at_ms":now,"reason":reason,"run_id":self.run,"actionable":false,"evidence":evidence}),
         )? {
             *self.rejected.entry(reason.into()).or_default() += 1;
-            tracing::warn!(event_code="analysis.evaluate.rejected",module="fixed-joint-oos",window_id=%window,rejection_reason=reason,"joint OOS input rejected");
+            tracing::warn!(event_code="analysis.evaluate.rejected",module="fixed-joint-oos",window_id=%window,rejection_reason=reason,evidence=?evidence,"joint OOS input rejected");
         }
         self.status = format!("DEGRADED:{reason}");
         self.last_window_rejection = Some(reason.into());
@@ -537,6 +670,16 @@ impl JointOos {
             );
             if let Some(a) = &self.active {
                 ensure!(
+                    a.ingestion_counters.is_some() == t.ingestion.is_some(),
+                    "AGGTRADE_INGESTION_EVIDENCE_CHANGED"
+                );
+                if let (Some(old), Some(e)) = (a.ingestion_counters, t.ingestion.as_ref()) {
+                    ensure!(
+                        old == (e.gap_count, e.parse_rejections),
+                        "AGGTRADE_INGESTION_GAP"
+                    );
+                }
+                ensure!(
                     a.connected_at_ms == connected && a.source_run_id == facts.source_run_id,
                     "AGGTRADE_CONNECTION_CHANGED"
                 );
@@ -553,18 +696,33 @@ impl JointOos {
         let oldest = now - WINDOW_MS - 10000;
         self.trades.retain(|_, t| t.ts.timestamp_millis() >= oldest);
         let old_last_id = self.trades.keys().next_back().copied();
-        let late_revision = self
+        let late_evidence = self
             .active
             .as_ref()
-            .and_then(|a| a.points.last())
-            .is_some_and(|point| {
-                facts.recent_agg_trades.iter().any(|t| {
+            .and_then(|a| a.points.last().map(|point|(a,point)))
+            .and_then(|(a,point)| {
+                facts.recent_agg_trades.iter().find(|t| {
                     old_last_id.is_some_and(|id| t.aggregate_trade_id.is_some_and(|next| next > id))
                         && t.ts.timestamp_millis() <= point.second_ms
-                })
+                }).map(|t| json!({"schema_version":"late_trade_freeze_diagnostic.v1",
+                    "frozen_second_ms":point.second_ms,"previous_max_trade_id":old_last_id,
+                    "offending_trade_id":t.aggregate_trade_id,"first_trade_id":t.first_trade_id,"last_trade_id":t.last_trade_id,
+                    "trade_event_at_ms":t.ts.timestamp_millis(),
+                    "exchange_event_at_ms":t.exchange_event_time.map(|v|v.timestamp_millis()),
+                    "transaction_at_ms":t.transaction_time.map(|v|v.timestamp_millis()),
+                    "trade_received_at_ms":t.local_received_at.timestamp_millis(),
+                    "source_generated_at_ms":facts.generated_at_ms,"consumer_received_at_ms":now,
+                    "previous_input_received_at_ms":a.last_point_input_received_at_ms,
+                    "received_before_previous_input":t.local_received_at.timestamp_millis()<=a.last_point_input_received_at_ms,
+                    "trade_receive_to_publish_ms":facts.generated_at_ms.saturating_sub(t.local_received_at.timestamp_millis()),
+                    "publish_to_consumer_ms":now.saturating_sub(facts.generated_at_ms),
+                    "source_run_id":facts.source_run_id,
+                    "ingestion":facts.agg_trade_transport.as_ref().and_then(|s|s.ingestion.as_ref()),
+                    "interpretation":"timestamps_and_ingestion_evidence_only_not_a_proven_delay_cause"}))
             });
+        let late_revision = late_evidence.is_some();
         if late_revision {
-            self.reject(now, "LATE_TRADE_AFTER_SECOND_FREEZE")?;
+            self.reject_with_evidence(now, "LATE_TRADE_AFTER_SECOND_FREEZE", late_evidence)?;
         }
         if let Err(e) = merge_trades(&mut self.trades, &facts.recent_agg_trades, now) {
             self.reject(now, &e.to_string())?;
@@ -573,9 +731,10 @@ impl JointOos {
             self.settle_due(now)?;
             return self.report(now);
         }
-        self.input_healthy = self
-            .latest(now)
-            .is_some_and(|t| now - t.ts.timestamp_millis() <= MAXIMUM_POINT_TRADE_AGE_MS);
+        self.input_healthy = self.latest(now).is_some_and(|t| {
+            now - t.ts.timestamp_millis() <= MAXIMUM_POINT_TRADE_AGE_MS
+                || observed_stream_ready(facts, now)
+        });
         if self.input_healthy
             && !late_revision
             && self.active.is_none()
@@ -660,7 +819,7 @@ impl JointOos {
         };
         let t = self.latest(start).context("T0_TRADE_MISSING")?;
         ensure!(
-            start - t.ts.timestamp_millis() <= DEADLINE_MS,
+            start - t.ts.timestamp_millis() <= DEADLINE_MS || observed_stream_ready(facts, now),
             "T0_TRADE_STALE"
         );
         let o = Observation {
@@ -683,6 +842,12 @@ impl JointOos {
         let available = self.completed_at(now);
         ensure!(available <= start + DEADLINE_MS, "COMPUTE_DEADLINE_MISSED");
         self.active = Some(Active {
+            last_point_input_received_at_ms: now,
+            ingestion_counters: facts
+                .agg_trade_transport
+                .as_ref()
+                .and_then(|t| t.ingestion.as_ref())
+                .map(|e| (e.gap_count, e.parse_rejections)),
             source_run_id: facts.source_run_id.clone(),
             connected_at_ms,
             m0_source_tier: tier.into(),
@@ -705,8 +870,50 @@ impl JointOos {
             }
             ensure!(now <= second + DEADLINE_MS, "SECOND_DEADLINE_MISSED");
             let t = self.latest(second).context("SECOND_TRADE_MISSING")?;
+            // Only interior zero-flow seconds can use a continuity witness.
+            // Keep phase-end source-age features within the frozen training policy.
+            let phase_second = (second - start) / 1000;
+            let witness = t
+                .aggregate_trade_id
+                .and_then(|id| id.checked_add(1))
+                .and_then(|id| self.trades.get(&id))
+                .filter(|next| confirmed_quiet_pair(t, next, second, now));
+            let quiet_confirmed = ![0, 120, 180].contains(&phase_second) && witness.is_some();
+            let observed_quiet = observed_stream_ready(facts, now);
+            let stale = second - t.ts.timestamp_millis() > MAXIMUM_POINT_TRADE_AGE_MS;
+            if stale && observed_quiet && [0, 120, 180].contains(&phase_second) {
+                tracing::info!(event_code="joint.input.observed_quiet",window_id=%start,
+                    phase=phase_second,source_age_ms=second-t.ts.timestamp_millis(),
+                    ingestion=?facts.agg_trade_transport.as_ref().and_then(|t|t.ingestion.as_ref()),
+                    "observed local stream drained; last known price, not proof of remote silence");
+            }
+            if stale && quiet_confirmed {
+                let next = witness.unwrap();
+                tracing::info!(event_code="joint.trade.quiet_confirmed",window_id=%start,
+                    second_ms=second,reference_trade_id=?t.aggregate_trade_id,
+                    witness_trade_id=?next.aggregate_trade_id,reference_time_ms=t.ts.timestamp_millis(),
+                    witness_time_ms=next.ts.timestamp_millis(),
+                    witness_received_ms=next.local_received_at.timestamp_millis(),observed_at_ms=now,
+                    "consecutive aggregate and underlying IDs confirm zero flow; prior price retained");
+            }
+            if stale && !quiet_confirmed && !observed_quiet {
+                let diagnostic = json!({"schema_version":"joint_stale_trade_diagnostic.v1",
+                    "window_start_ms":start,"second_ms":second,"observed_at_ms":now,
+                    "reference_trade_id":t.aggregate_trade_id,"reference_trade_time_ms":t.ts.timestamp_millis(),
+                    "reference_received_at_ms":t.local_received_at.timestamp_millis(),
+                    "reference_age_ms":second-t.ts.timestamp_millis(),
+                    "latest_observed_trade":self.trades.values().next_back(),
+                    "source_generated_at_ms":facts.generated_at_ms,"source_run_id":facts.source_run_id,
+                    "reason":"SECOND_TRADE_STALE","threshold_ms":MAXIMUM_POINT_TRADE_AGE_MS});
+                atomic_json::write_pretty_durable(
+                    &self.output.join("last_stale_trade.json"),
+                    &diagnostic,
+                )?;
+                tracing::warn!(event_code="joint.trade.stale_evidence", window_id=%start,
+                    evidence=%diagnostic,"reference trade stale; not a measured processing delay");
+            }
             ensure!(
-                second - t.ts.timestamp_millis() <= MAXIMUM_POINT_TRADE_AGE_MS,
+                !stale || quiet_confirmed || observed_quiet,
                 "SECOND_TRADE_STALE"
             );
             let mut buy = 0.;
@@ -751,6 +958,7 @@ impl JointOos {
                 collector_build_sha: self.build.clone(),
                 actionable: false,
             });
+            active.last_point_input_received_at_ms = now;
             let phase = active.points.len() as i64 - 1;
             if [120, 180].contains(&phase) {
                 let selected = self
@@ -759,9 +967,23 @@ impl JointOos {
                     .filter(|(_, t)| t.ts.timestamp_millis() <= second)
                     .collect::<Vec<_>>();
                 let features = prefix_features(&active.observation, &active.points, phase)?;
+                let flow = if self.artifact.models.len() == 1 {
+                    Some(crate::dynamic_joint_live::features::trade_flow(
+                        self.trades.values(),
+                        second,
+                    ))
+                } else {
+                    None
+                };
                 let completed = self.completed_at(now);
                 ensure!(completed <= second + DEADLINE_MS, "COMPUTE_DEADLINE_MISSED");
                 let snapshot = PhaseSnapshot {
+                    dynamic_trade_features: flow.as_ref().and_then(|f| f.as_ref().ok()).cloned(),
+                    dynamic_trade_rejection: flow.and_then(|f| f.err()).map(|e| e.to_string()),
+                    observed_ingestion: facts
+                        .agg_trade_transport
+                        .as_ref()
+                        .and_then(|t| t.ingestion.clone()),
                     input_received_at_ms: now,
                     phase,
                     feature_as_of_ms: second,
@@ -813,12 +1035,48 @@ impl JointOos {
                 &window,
                 active.volatility,
             )?;
-            let no_path = self.artifact.models[0].predict(&[
-                trading_core::raw_joint_probability::logit(e.p2)?,
-                trading_core::raw_joint_probability::logit(e.p3)?,
-            ])?;
-            let joint =
-                self.artifact.models[2].predict(&fusion_features(e.p2, e.p3, &e.path, true)?)?;
+            let no_path = if self.artifact.models.len() == 3 {
+                Some(self.artifact.models[0].predict(&[
+                    trading_core::raw_joint_probability::logit(e.p2)?,
+                    trading_core::raw_joint_probability::logit(e.p3)?,
+                ])?)
+            } else {
+                None
+            };
+            let joint = self
+                .artifact
+                .interactive()
+                .predict(&fusion_features(e.p2, e.p3, &e.path, true)?)?;
+            let dynamic_result = if self.artifact.models.len() == 1 {
+                use crate::dynamic_joint_live::features::{correction_inputs, path120};
+                Some((|| -> Result<Vec<f64>> {
+                    correction_inputs(
+                        joint,
+                        &e.path,
+                        &path120(&self.artifact.path, &active.phases[0].features)?,
+                        active.phases[0]
+                            .dynamic_trade_features
+                            .as_deref()
+                            .with_context(|| {
+                                active.phases[0]
+                                    .dynamic_trade_rejection
+                                    .clone()
+                                    .unwrap_or("DYNAMIC_FLOW_MISSING".into())
+                            })?,
+                        active.phases[1]
+                            .dynamic_trade_features
+                            .as_deref()
+                            .with_context(|| {
+                                active.phases[1]
+                                    .dynamic_trade_rejection
+                                    .clone()
+                                    .unwrap_or("DYNAMIC_FLOW_MISSING".into())
+                            })?,
+                    )
+                })())
+            } else {
+                None
+            };
             let decision = self.completed_at(now);
             ensure!(
                 decision <= start + 180000 + DEADLINE_MS,
@@ -846,6 +1104,13 @@ impl JointOos {
                 p3: e.p3,
                 path_features: e.path,
                 no_path_probability: no_path,
+                dynamic_inputs: dynamic_result
+                    .as_ref()
+                    .and_then(|r| r.as_ref().ok())
+                    .cloned(),
+                dynamic_input_rejection: dynamic_result
+                    .and_then(|r| r.err())
+                    .map(|e| e.to_string()),
                 interactive_probability: joint,
                 calibrated: false,
                 actionable: false,
@@ -909,6 +1174,9 @@ impl JointOos {
         Ok(())
     }
     pub fn report(&self, now: i64) -> Result<()> {
+        if self.collection_only {
+            return Ok(());
+        }
         let mut rows = Vec::new();
         let mut probabilities = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
         for s in &self.settlements {
@@ -929,12 +1197,14 @@ impl JointOos {
                     actual_up,
                 });
                 for (out, value) in probabilities.iter_mut().zip([
-                    p.p2,
-                    p.p3,
+                    Some(p.p2),
+                    Some(p.p3),
                     p.no_path_probability,
-                    p.interactive_probability,
+                    Some(p.interactive_probability),
                 ]) {
-                    out.push(value);
+                    if let Some(value) = value {
+                        out.push(value);
+                    }
                 }
             }
         }
@@ -949,7 +1219,7 @@ impl JointOos {
         {
             metrics.insert(
                 name.into(),
-                if rows.is_empty() {
+                if rows.is_empty() || p.len() != rows.len() {
                     Value::Null
                 } else {
                     probability_metrics(&rows, &p)?
@@ -961,10 +1231,497 @@ impl JointOos {
             &json!({"schema_version":PROTOCOL,"updated_at_ms":now,"status":self.status,"input_healthy":self.input_healthy,"last_window_rejection":self.last_window_rejection,"model_sha256":self.model_sha256,"build_sha":self.build,"predictions":self.predictions.len(),"settlements":self.settlements.len(),"scored_windows":rows.len(),"pending":self.predictions.len()-self.settlements.len(),"rejections_this_run":self.rejected,"metrics":metrics,"future_oos":true,"calibrated":false,"actionable":false,"release_ready":false,"m0_source_tiers":source_tiers,"flat_windows":self.settlements.iter().filter(|s|s.flat).count(),"unavailable_settlements":self.settlements.iter().filter(|s|s.unavailable_reason.is_some()).count()}),
         )
     }
+    pub fn progress_snapshot(&self, now: i64) -> Value {
+        let current = now.div_euclid(WINDOW_MS) * WINDOW_MS;
+        let next = if self.last_attempted_window >= current {
+            current + WINDOW_MS
+        } else {
+            current
+        };
+        json!({"status":self.status,"input_healthy":self.input_healthy,
+            "last_trade_age_ms":self.latest(now).map(|t|now-t.ts.timestamp_millis()),
+            "next_attempt_ms":next+GRACE_MS,
+            "prediction_due_ms":self.active.as_ref().map(|a|a.observation.window_start_ms+180000+GRACE_MS),
+            "points":self.active.as_ref().map_or(0,|a|a.points.len()),
+            "last_rejection":self.last_window_rejection})
+    }
+}
+fn observed_stream_ready(facts: &PathStructureLiquidityFacts, now: i64) -> bool {
+    let Some(t) = facts.agg_trade_transport.as_ref() else {
+        return false;
+    };
+    t.connected
+        && t.outage_started_ms.is_none()
+        && t.observed_at_ms <= now
+        && now - t.observed_at_ms <= DEADLINE_MS
+        && t.ingestion.as_ref().is_some_and(|e| {
+            t.connected_at_ms.is_some_and(|c| c <= e.observed_at_ms)
+                && e.caught_up(
+                    now,
+                    facts
+                        .recent_agg_trades
+                        .iter()
+                        .filter_map(|t| t.aggregate_trade_id)
+                        .max(),
+                )
+        })
+}
+fn confirmed_quiet_pair(
+    previous: &AggTradeSnapshot,
+    next: &AggTradeSnapshot,
+    second: i64,
+    now: i64,
+) -> bool {
+    previous
+        .aggregate_trade_id
+        .and_then(|id| id.checked_add(1))
+        .is_some_and(|id| Some(id) == next.aggregate_trade_id)
+        && previous
+            .last_trade_id
+            .and_then(|id| id.checked_add(1))
+            .is_some_and(|id| Some(id) == next.first_trade_id)
+        && next
+            .first_trade_id
+            .zip(next.last_trade_id)
+            .is_some_and(|(f, l)| f <= l)
+        && previous
+            .first_trade_id
+            .zip(previous.last_trade_id)
+            .is_some_and(|(f, l)| f <= l)
+        && previous.ts.timestamp_millis() <= second
+        && next.ts.timestamp_millis() > second
+        && next.ts.timestamp_millis() <= now
+        && next.local_received_at.timestamp_millis() <= now
+        && now <= second + DEADLINE_MS
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn collection_generation_key_uses_the_persisted_oos_identity() {
+        let (input, output, _) = fixture();
+        let expected = collection_identity(&input).unwrap();
+        let key = collection_generation_key(&input).unwrap();
+        let _oos =
+            JointOos::open_collection(&input, &output, 1_199_000, "session".into(), "run".into())
+                .unwrap();
+        let saved: Value = atomic_json::read(&output.join("identity.json")).unwrap();
+        assert_eq!(saved, expected);
+        assert_eq!(
+            key,
+            format!(
+                "model-{}-build-{}",
+                expected["model_sha256"].as_str().unwrap(),
+                expected["build_sha"].as_str().unwrap()
+            )
+        );
+    }
+
+    #[test]
+    fn continuous_collection_pairs_real_collector_context_and_settlement_idempotently() {
+        use crate::{
+            adaptive_near_depth::ReceivedAdaptiveDepth,
+            continuous_depth_collection::ContinuousCollection,
+            live_range_depth::ReceivedRangeDepth,
+        };
+        use trading_core::{adaptive_depth::AdaptiveDepthV1, range_depth::SnapshotDepthCoverageV1};
+        let (input, output, trades) = fixture();
+        let mut oos =
+            JointOos::open_collection(&input, &output, 1199000, "s".into(), "r".into()).unwrap();
+        // Match the single-original-model bundle used by the collection launcher.
+        oos.artifact.models = vec![oos.artifact.models[2].clone()];
+        oos.artifact.variant_order = vec!["interactive_path".into()];
+        let root = output.join("continuous_depth");
+        let mut c = ContinuousCollection::open(&root, 1199000, 0).unwrap();
+        for off in [0, 120000, 180000] {
+            let t = 1200000 + off;
+            c.ingest(
+                vec![ReceivedAdaptiveDepth {
+                    receipt: ReceivedRangeDepth {
+                        received_at_ms: t,
+                        generated_at_ms: t - 1,
+                        source_schema: "liquidity_api_snapshot.v2".into(),
+                        symbol: "BTCUSDT".into(),
+                        source_run_id: Some("r".into()),
+                        run_id: "wall".into(),
+                        config_hash: "config".into(),
+                        depth_sequence_continuous: true,
+                        depth_age_ms: Some(3),
+                        depth: None,
+                    },
+                    depth: AdaptiveDepthV1::from_book(
+                        t as u64,
+                        t - 2,
+                        t - 3,
+                        Some(SnapshotDepthCoverageV1 {
+                            snapshot_update_id: 1,
+                            bid_floor_price: 99.9,
+                            ask_ceiling_price: 100.1,
+                        }),
+                        [(99.99, 2.)],
+                        [(100.01, 3.)],
+                    ),
+                }],
+                false,
+                false,
+                t + 1,
+            )
+            .unwrap();
+        }
+        for second in 1..=181 {
+            let now = 1200000 + second * 1000 + 100;
+            let mut f = facts(&trades, now);
+            f.source_run_id = Some("r".into());
+            oos.tick(&f, now).unwrap();
+        }
+        assert_eq!(oos.predictions.len(), 1);
+        let p = &oos.predictions[0];
+        c.record_context(p, &oos.artifact).unwrap();
+        c.record_context(p, &oos.artifact).unwrap();
+        let v: Value = atomic_json::read(&root.join("windows/1200000/context.json")).unwrap();
+        assert_eq!(v["joint_eligible"], true);
+        assert_eq!(v["context"].as_array().unwrap().len(), 99);
+        assert_eq!(c.stats().paired_settled, 0);
+        assert_eq!(c.stats().pending, 1);
+        let now = 1801100;
+        let mut f = facts(&trades, now);
+        f.source_run_id = Some("r".into());
+        oos.tick(&f, now).unwrap();
+        c.record_settlement(&oos.settlements[0]).unwrap();
+        c.record_settlement(&oos.settlements[0]).unwrap();
+        assert_eq!(c.stats().paired_settled, 1);
+        drop(c);
+        let c = ContinuousCollection::open(&root, 1801200, 0).unwrap();
+        assert_eq!(c.stats().paired_settled, 1);
+        assert_eq!(c.stats().pending, 0);
+        assert!(!c
+            .panel(1800200, "COLLECTING", "*")
+            .join(" ")
+            .contains("开多"));
+        // All alternatives keep the same immutable phase evidence; neither
+        // missing context nor a different producer becomes a training pair.
+        for (case, mismatch, flat, unavailable, missing_flow) in [
+            ("source", true, false, false, false),
+            ("flat", false, true, false, false),
+            ("unavailable", false, false, true, false),
+            ("flow", false, false, false, true),
+        ] {
+            let case_root = output.join(case);
+            let dst = case_root.join("windows/1200000");
+            fs::create_dir_all(&dst).unwrap();
+            for name in [
+                "phase_0.json",
+                "phase_120000.json",
+                "phase_180000.json",
+                "depth.json",
+            ] {
+                fs::copy(root.join("windows/1200000").join(name), dst.join(name)).unwrap();
+            }
+            let mut c = ContinuousCollection::open(&case_root, 1801200, 0).unwrap();
+            let mut p = oos.predictions[0].clone();
+            if mismatch {
+                p.source_run_id = Some("another-producer".into());
+            }
+            if missing_flow {
+                p.phases[0].dynamic_trade_features = None;
+            }
+            c.record_context(&p, &oos.artifact).unwrap();
+            let mut s = oos.settlements[0].clone();
+            if flat {
+                s.flat = true;
+                s.settled_up = None;
+                s.price = Some(p.strike_price);
+            }
+            if unavailable {
+                s.price = None;
+                s.settled_up = None;
+                s.unavailable_reason = Some("gap".into());
+            }
+            c.record_settlement(&s).unwrap();
+            assert_eq!(c.stats().paired_settled, usize::from(flat));
+            let row: Value = atomic_json::read(&dst.join("settlement.json")).unwrap();
+            if flat {
+                assert_eq!(row["dataset"]["outcome"], 2);
+            } else {
+                assert!(row["dataset"].is_null());
+            }
+            let before = fs::read(dst.join("context.json")).unwrap();
+            p.p3 = 0.123;
+            assert!(c.record_context(&p, &oos.artifact).is_err());
+            assert_eq!(before, fs::read(dst.join("context.json")).unwrap());
+        }
+        let prediction_path = output.join("predictions.csv");
+        let before = fs::read(&prediction_path).unwrap();
+        oos.release_collected_history();
+        assert!(oos.predictions.is_empty() && oos.settlements.is_empty());
+        assert_eq!(before, fs::read(&prediction_path).unwrap());
+        oos.report(1802000).unwrap();
+        assert!(
+            !output.join("report.json").exists(),
+            "collection never re-scores the full history per tick"
+        );
+    }
+    #[test]
+    #[ignore = "preserved latest trade fold; isolated synthetic market, no network"]
+    fn available_trade_collector_pairs_without_depth_and_recovers_frozen_predictions() {
+        use crate::{
+            available_trade_live::{freeze, FrozenTrade},
+            dynamic_joint_live::recorder::LiveDynamic,
+        };
+        let (old_input, output, mut trades) = fixture();
+        let artifact = old_input.with_file_name("trade.json");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../artifacts/research/available_trade_walkforward_20261006_v1/fold_06");
+        freeze(&source, &artifact, 1791240000000).unwrap();
+        let model = FrozenTrade::load(&artifact).unwrap();
+        let start = 1791240600000;
+        for t in &mut trades {
+            t.ts += chrono::Duration::milliseconds(start - 1200000);
+            t.local_received_at += chrono::Duration::milliseconds(start - 1200000);
+        }
+        let mut oos =
+            JointOos::open(&artifact, &output, start - 1000, "s".into(), "r".into()).unwrap();
+        let dir = output.join("dynamic_candidate");
+        let mut live = LiveDynamic::open(&artifact, &dir, &oos).unwrap();
+        for second in 1..=181 {
+            let now = start + second * 1000 + 100;
+            oos.tick(&facts(&trades, now), now).unwrap();
+        }
+        assert_eq!(oos.predictions.len(), 1);
+        let p = &oos.predictions[0];
+        let x = model.context(p).unwrap();
+        assert_eq!(x.len(), 99);
+        assert_eq!(
+            &x[18..45],
+            p.phases[1].dynamic_trade_features.as_ref().unwrap()
+        );
+        assert_eq!(
+            &x[45..72],
+            p.phases[0].dynamic_trade_features.as_ref().unwrap()
+        );
+        let details = model
+            .model
+            .predict_with_expert(
+                &model.base_identity,
+                start,
+                p.interactive_probability,
+                &x,
+                Some(&[]),
+            )
+            .unwrap();
+        let mut missing = p.clone();
+        missing.phases[0].dynamic_trade_features = None;
+        let fallback = model.prediction_row(&missing, start + 181100).unwrap();
+        assert_eq!(fallback["final"][0], p.interactive_probability);
+        assert_eq!(fallback["dynamic_weight"], 0.);
+        assert_eq!(fallback["route"], "ORIGINAL_TRADE_INPUT_UNAVAILABLE");
+        let mut bad = p.clone();
+        bad.phases[1].available_at_ms = start + 190000;
+        assert!(model.context(&bad).is_err());
+        bad.model_sha256 = "wrong".into();
+        assert!(model.prediction_row(&bad, start + 181100).is_err());
+        live.record(p, || start + 182001).unwrap();
+        assert_eq!(live.rejected_late, 1);
+        live.record(p, || start + 181100).unwrap();
+        live.record(p, || start + 181100).unwrap();
+        assert_eq!(live.predictions.len(), 1);
+        let row = &live.predictions[0];
+        assert_eq!(row["final"][0], details.0);
+        assert_eq!(row["dynamic_weight"], details.1);
+        assert_eq!(row["expert_probability"], details.2.unwrap());
+        assert_eq!(row["trade_eligible"], true);
+        assert_eq!(row["range_eligible"], false);
+        assert_eq!(
+            row["input_audit"]["range_depth_bps"]["used_by_model"],
+            false
+        );
+        assert_eq!(
+            row["decision_flow"]["m2"]["distance_to_strike_bps"],
+            p.phases[0].features[0]
+        );
+        assert_eq!(
+            row["decision_flow"]["m3"]["distance_to_strike_bps"],
+            p.phases[1].features[0]
+        );
+        assert_eq!(
+            row["decision_flow"]["trade_expert"]["values"]
+                .as_array()
+                .unwrap()
+                .len(),
+            63
+        );
+        assert_eq!(
+            row["decision_flow"]["gate"]["inputs"][0],
+            p.interactive_probability
+        );
+        assert_eq!(row["decision_flow"]["gate"]["weight"], details.1);
+        assert_eq!(live.report(&oos).unwrap()["scored"], 0);
+        assert_eq!(live.report(&oos).unwrap()["pending"], 1);
+        let now = start + 601100;
+        oos.tick(&facts(&trades, now), now).unwrap();
+        let report = live.report(&oos).unwrap();
+        assert_eq!(report["scored"], 1);
+        assert_eq!(report["enhancement_scored"], 1);
+        let predictions = live.predictions.clone();
+        drop(live);
+        drop(oos);
+        let restored =
+            JointOos::open(&artifact, &output, start + 602000, "s2".into(), "r2".into()).unwrap();
+        let live = LiveDynamic::open(&artifact, &dir, &restored).unwrap();
+        assert_eq!(live.predictions, predictions);
+        assert_eq!(live.report(&restored).unwrap()["scored"], 1);
+        fs::remove_dir_all(old_input.parent().unwrap()).unwrap();
+    }
+    #[test]
+    #[ignore = "local frozen full-model artifacts; isolated synthetic market only"]
+    fn full_dynamic_collector_freezes_settles_and_restarts_without_reprediction() {
+        use crate::dynamic_joint_live::{bundle::freeze, recorder::LiveDynamic};
+        use crate::live_range_depth::ReceivedRangeDepth;
+        use trading_core::range_depth::{RangeDepthV1, SnapshotDepthCoverageV1};
+        let (old_input, output, mut trades) = fixture();
+        let artifact = old_input.with_file_name("dynamic.json");
+        let research = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../artifacts/research");
+        freeze(
+            &research.join("three_month_current_joint_20261002_v1/fold_06"),
+            &research
+                .join("historical_dynamic_enhancement_20261005_v2/fold_06/trade_range_depth.json"),
+            &artifact,
+            1791190000000,
+        )
+        .unwrap();
+        let start = 1791190800000;
+        for t in &mut trades {
+            t.ts += chrono::Duration::milliseconds(start - 1200000);
+            t.local_received_at += chrono::Duration::milliseconds(start - 1200000);
+            t.aggressive_buy = true;
+        }
+        let mut oos =
+            JointOos::open(&artifact, &output, start - 1000, "s".into(), "run".into()).unwrap();
+        let dir = output.join("dynamic_candidate");
+        let mut dynamic = LiveDynamic::open(&artifact, &dir, &oos).unwrap();
+        let phases = [0, 120000, 180000]
+            .into_iter()
+            .enumerate()
+            .map(|(i, off)| {
+                let t = start + off - 100;
+                ReceivedRangeDepth {
+                    received_at_ms: t,
+                    generated_at_ms: t - 1,
+                    source_schema: "liquidity_api_snapshot.v2".into(),
+                    symbol: "BTCUSDT".into(),
+                    source_run_id: Some("r".into()),
+                    run_id: "wall-v2-test".into(),
+                    config_hash: "c".into(),
+                    depth_sequence_continuous: true,
+                    depth_age_ms: Some(3),
+                    depth: Some(
+                        RangeDepthV1::from_book(
+                            i as u64 + 2,
+                            t - 2,
+                            t - 3,
+                            Some(SnapshotDepthCoverageV1 {
+                                snapshot_update_id: 1,
+                                bid_floor_price: 98.,
+                                ask_ceiling_price: 102.,
+                            }),
+                            [(99.99, 1.), (98., 2.)],
+                            [(100.01, 1.), (102., 2.)],
+                        )
+                        .unwrap(),
+                    ),
+                }
+            })
+            .collect();
+        for second in 1..=181 {
+            let now = start + second * 1000 + 100;
+            let mut f = facts(&trades, now);
+            f.source_run_id = Some("r".into());
+            oos.tick(&f, now).unwrap();
+        }
+        assert_eq!(oos.predictions.len(), 1);
+        let p = &oos.predictions[0];
+        assert!(p.phases.iter().all(|s| {
+            s.dynamic_trade_features
+                .as_ref()
+                .is_some_and(|v| v.len() == 27)
+        }));
+        dynamic.history.ingest(phases, false, false, start + 181100);
+        let clock_calls = std::cell::Cell::new(0);
+        assert!(
+            dynamic
+                .record(p, || {
+                    let n = clock_calls.get();
+                    clock_calls.set(n + 1);
+                    if n == 0 {
+                        start + 181999
+                    } else {
+                        start + 182001
+                    }
+                })
+                .is_ok(),
+            "deadline crossing must not crash the collector"
+        );
+        assert!(dynamic.predictions.is_empty());
+        assert_eq!(dynamic.rejected_late, 1);
+        dynamic.record(p, || start + 181100).unwrap();
+        assert_eq!(
+            dynamic.predictions[0]["route"],
+            "DYNAMIC_TRADE_RANGE_ENHANCEMENT"
+        );
+        assert_eq!(dynamic.predictions[0]["dynamic_weight"], 1.);
+        dynamic.record(p, || start + 181100).unwrap();
+        assert_eq!(dynamic.predictions.len(), 1);
+        let now = start + 601100;
+        let mut f = facts(&trades, now);
+        f.source_run_id = Some("r".into());
+        oos.tick(&f, now).unwrap();
+        assert_eq!(dynamic.report(&oos).unwrap()["scored"], 1);
+        let original = dynamic.predictions.clone();
+        drop(dynamic);
+        drop(oos);
+        let restored = JointOos::open(
+            &artifact,
+            &output,
+            start + 602000,
+            "s2".into(),
+            "run2".into(),
+        )
+        .unwrap();
+        let restored_dynamic = LiveDynamic::open(&artifact, &dir, &restored).unwrap();
+        assert_eq!(restored_dynamic.predictions, original);
+        assert_eq!(restored_dynamic.report(&restored).unwrap()["scored"], 1);
+        fs::remove_dir_all(old_input.parent().unwrap()).unwrap();
+    }
+    #[test]
+    fn single_matching_joint_is_not_fabricated_as_three_models() {
+        let (input, _, _) = fixture();
+        let mut artifact = FrozenJoint::load(&input).unwrap();
+        artifact.schema_version = "matched_direction_path_joint.v1".into();
+        artifact.variant_order = vec!["interactive_path".into()];
+        artifact.models = vec![artifact.models.remove(2)];
+        assert!(artifact.validate().is_ok());
+        atomic_json::write_pretty(&input, &artifact).unwrap();
+        let (_, output, trades) = fixture();
+        let mut oos = JointOos::open(&input, &output, 1199000, "s".into(), "r".into()).unwrap();
+        for second in 1..=181 {
+            let now = 1200000 + second * 1000 + 100;
+            oos.tick(&facts(&trades, now), now).unwrap();
+        }
+        assert_eq!(oos.predictions.len(), 1);
+        assert!(oos.predictions[0].no_path_probability.is_none());
+        assert_eq!(
+            oos.predictions[0].dynamic_inputs.as_ref().unwrap().len(),
+            103
+        );
+        let restored = JointOos::open(&input, &output, 1400000, "s2".into(), "r2".into()).unwrap();
+        assert_eq!(
+            restored.predictions[0].dynamic_inputs,
+            oos.predictions[0].dynamic_inputs
+        );
+        artifact.variant_order = vec!["no_path".into()];
+        assert!(artifact.validate().is_err());
+        fs::remove_dir_all(input.parent().unwrap()).unwrap();
+    }
     static FIXTURE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     fn fixture() -> (PathBuf, PathBuf, Vec<AggTradeSnapshot>) {
         let root = std::env::temp_dir().join(format!(
@@ -1067,6 +1824,7 @@ mod tests {
                 aggressive_buy: i % 2 == 0,
                 exchange_event_time: None,
                 transaction_time: None,
+                committed_frame: None,
             })
             .collect();
         (input, root.join("oos"), trades)
@@ -1085,6 +1843,7 @@ mod tests {
                 .collect(),
             execution_grade: true,
             agg_trade_transport: Some(trading_core::liquidity_service::AggTradeTransportV1 {
+                ingestion: None,
                 schema_version: "agg_trade_transport.v1".into(),
                 observed_at_ms: now,
                 connected: true,
@@ -1200,6 +1959,195 @@ mod tests {
         oos.tick(&facts(&trades, now), now).unwrap();
         assert!(oos.active.is_none());
         assert!(oos.rejected.contains_key("SECOND_TRADE_STALE"));
+        assert_eq!(oos.progress_snapshot(now)["next_attempt_ms"], 1801000);
+        let diagnostic: Value = atomic_json::read(&output.join("last_stale_trade.json")).unwrap();
+        assert_eq!(diagnostic["second_ms"], 1204000);
+        assert_eq!(diagnostic["reference_age_ms"], 4000);
+        assert!(diagnostic["reference_received_at_ms"].is_i64());
+    }
+    #[test]
+    fn confirmed_quiet_interval_uses_prior_price_not_witness_price() {
+        let (input, output, mut trades) = fixture();
+        trades.retain(|t| !(1201000..1205000).contains(&t.ts.timestamp_millis()));
+        for (i, t) in trades.iter_mut().enumerate() {
+            t.aggregate_trade_id = Some(i as u64 + 1);
+            t.first_trade_id = Some(i as u64 + 100);
+            t.last_trade_id = t.first_trade_id;
+        }
+        let previous = trades
+            .iter()
+            .find(|t| t.ts.timestamp_millis() == 1200000)
+            .unwrap()
+            .price;
+        let witness = trades
+            .iter_mut()
+            .find(|t| t.ts.timestamp_millis() == 1205000)
+            .unwrap();
+        witness.price = 200.;
+        let mut oos = JointOos::open(&input, &output, 1199000, "s".into(), "r".into()).unwrap();
+        for second in 1..=5 {
+            let now = 1200000 + second * 1000 + 100;
+            oos.tick(&facts(&trades, now), now).unwrap();
+        }
+        let active = oos
+            .active
+            .as_ref()
+            .expect("consecutive IDs confirm the quiet interval");
+        let p = &active.points[4];
+        assert_eq!(p.reference_price, previous);
+        assert_eq!(p.trade_count, 0);
+        assert_eq!(p.source_age_ms, 4000);
+        assert_eq!(p.aggressive_buy_notional + p.aggressive_sell_notional, 0.);
+    }
+    #[test]
+    fn drained_observed_stream_predicts_without_a_next_trade() {
+        let (input, output, mut trades) = fixture();
+        trades.retain(|t| t.ts.timestamp_millis() <= 1200000);
+        let mut oos = JointOos::open(&input, &output, 1199000, "s".into(), "r".into()).unwrap();
+        for second in 1..=182 {
+            let now = 1200000 + second * 1000 + 100;
+            let mut f = facts(&trades, now);
+            f.agg_trade_transport.as_mut().unwrap().ingestion =
+                Some(trading_core::liquidity_service::AggTradeIngestionV1 {
+                    schema_version: "agg_trade_ingestion.v1".into(),
+                    observed_at_ms: now,
+                    received_sequence: 42,
+                    durable_sequence: 42,
+                    consumed_sequence: 42,
+                    runtime_queue_frames: 0,
+                    applied_trade_id: trades.last().unwrap().aggregate_trade_id,
+                    gap_count: 0,
+                    parse_rejections: 0,
+                    healthy: true,
+                });
+            oos.tick(&f, now).unwrap();
+        }
+        assert_eq!(
+            oos.predictions.len(),
+            1,
+            "silence is not a reason to wait for a future trade"
+        );
+        assert!(oos.input_healthy);
+        assert_eq!(oos.predictions[0].phases[1].features[19], 180000.);
+        assert!(oos.predictions[0].phases[1].observed_ingestion.is_some());
+        assert_eq!(
+            JointOos::open(&input, &output, 1500000, "s".into(), "r2".into())
+                .unwrap()
+                .predictions
+                .len(),
+            1
+        );
+    }
+    #[test]
+    fn quiet_observation_does_not_mask_runtime_backlog_or_gap() {
+        for failure in 0..3 {
+            let (input, output, mut trades) = fixture();
+            trades.retain(|t| t.ts.timestamp_millis() <= 1200000);
+            let mut oos = JointOos::open(&input, &output, 1199000, "s".into(), "r".into()).unwrap();
+            for second in 1..=6 {
+                let now = 1200000 + second * 1000 + 100;
+                let mut f = facts(&trades, now);
+                let mut e = trading_core::liquidity_service::AggTradeIngestionV1 {
+                    schema_version: "agg_trade_ingestion.v1".into(),
+                    observed_at_ms: now,
+                    received_sequence: 42,
+                    durable_sequence: 42,
+                    consumed_sequence: 42,
+                    runtime_queue_frames: 0,
+                    applied_trade_id: trades.last().unwrap().aggregate_trade_id,
+                    gap_count: 0,
+                    parse_rejections: 0,
+                    healthy: true,
+                };
+                if second >= 4 {
+                    match failure {
+                        0 => e.runtime_queue_frames = 1,
+                        1 => e.consumed_sequence = 41,
+                        _ => e.gap_count = 1,
+                    }
+                }
+                f.agg_trade_transport.as_mut().unwrap().ingestion = Some(e);
+                oos.tick(&f, now).unwrap();
+            }
+            assert!(oos.active.is_none());
+            assert!(oos.predictions.is_empty());
+        }
+    }
+    #[test]
+    fn ingestion_evidence_cannot_appear_midwindow_and_skip_counter_baseline() {
+        let (input, output, trades) = fixture();
+        let mut oos = JointOos::open(&input, &output, 1199000, "s".into(), "r".into()).unwrap();
+        let now = 1201100;
+        oos.tick(&facts(&trades, now), now).unwrap();
+        assert!(oos.active.is_some());
+        let now = 1202100;
+        let mut f = facts(&trades, now);
+        f.agg_trade_transport.as_mut().unwrap().ingestion =
+            Some(trading_core::liquidity_service::AggTradeIngestionV1 {
+                schema_version: "agg_trade_ingestion.v1".into(),
+                observed_at_ms: now,
+                received_sequence: 42,
+                durable_sequence: 42,
+                consumed_sequence: 42,
+                runtime_queue_frames: 0,
+                applied_trade_id: f.recent_agg_trades.last().unwrap().aggregate_trade_id,
+                gap_count: 1,
+                parse_rejections: 0,
+                healthy: true,
+            });
+        oos.tick(&f, now).unwrap();
+        assert!(oos.active.is_none());
+        assert!(oos
+            .rejected
+            .contains_key("AGGTRADE_INGESTION_EVIDENCE_CHANGED"));
+    }
+    #[test]
+    fn quiet_witness_rejects_gaps_missing_ids_future_receipt_and_deadline() {
+        let (_, _, trades) = fixture();
+        let mut a = trades[0].clone();
+        let mut b = trades[1].clone();
+        a.first_trade_id = Some(10);
+        a.last_trade_id = Some(10);
+        b.first_trade_id = Some(11);
+        b.last_trade_id = Some(11);
+        let second = 599500;
+        let now = 600100;
+        assert!(confirmed_quiet_pair(&a, &b, second, now));
+        let good = b.clone();
+        b.first_trade_id = Some(12);
+        assert!(!confirmed_quiet_pair(&a, &b, second, now));
+        b = good.clone();
+        b.aggregate_trade_id = Some(99);
+        assert!(!confirmed_quiet_pair(&a, &b, second, now));
+        b = good.clone();
+        b.first_trade_id = None;
+        assert!(!confirmed_quiet_pair(&a, &b, second, now));
+        b = good.clone();
+        b.local_received_at = chrono::DateTime::from_timestamp_millis(now + 1).unwrap();
+        assert!(!confirmed_quiet_pair(&a, &b, second, now));
+        assert!(!confirmed_quiet_pair(
+            &a,
+            &good,
+            second,
+            second + DEADLINE_MS + 1
+        ));
+    }
+    #[test]
+    fn phase_boundary_keeps_original_age_policy_even_with_witness() {
+        let (input, output, mut trades) = fixture();
+        trades.retain(|t| !(1317000..1321000).contains(&t.ts.timestamp_millis()));
+        for (i, t) in trades.iter_mut().enumerate() {
+            t.aggregate_trade_id = Some(i as u64 + 1);
+            t.first_trade_id = Some(i as u64 + 100);
+            t.last_trade_id = t.first_trade_id;
+        }
+        let mut oos = JointOos::open(&input, &output, 1199000, "s".into(), "r".into()).unwrap();
+        for second in 1..=121 {
+            let now = 1200000 + second * 1000 + 100;
+            oos.tick(&facts(&trades, now), now).unwrap();
+        }
+        assert!(oos.active.is_none());
+        assert!(oos.rejected.contains_key("SECOND_TRADE_STALE"));
     }
     #[test]
     fn prospective_prediction_is_frozen_before_separate_settlement_and_recovers() {
@@ -1217,12 +2165,11 @@ mod tests {
         assert!(!p.calibrated && !p.actionable);
         let serialized = serde_json::to_value(&p).unwrap();
         assert!(serialized.get("actual_up").is_none() && serialized.get("settled_up").is_none());
-        assert!(
-            p.phases
-                .iter()
-                .all(|s| s.available_at_ms >= s.feature_as_of_ms
-                    && s.maximum_received_at_ms <= s.available_at_ms)
-        );
+        assert!(p
+            .phases
+            .iter()
+            .all(|s| s.available_at_ms >= s.feature_as_of_ms
+                && s.maximum_received_at_ms <= s.available_at_ms));
         let now = 1801100;
         oos.tick(&facts(&trades, now), now).unwrap();
         assert_eq!(oos.settlements.len(), 1);
@@ -1240,13 +2187,13 @@ mod tests {
     #[test]
     fn wall_sidecar_records_before_settlement_recovers_and_preserves_missing_wall_fallback() {
         use crate::joint_microstructure_rebuild::{
-            features::{FEATURE_PROTOCOL_V2, project_wall_online},
+            features::{project_wall_online, FEATURE_PROTOCOL_V2},
             live_wall::LiveWall,
             model::Model,
         };
         // No wall, active wall, missing phase120, stale snapshots.
-        for scenario in 0..4 {
-            let active = scenario == 1;
+        for scenario in 0..23 {
+            let active = matches!(scenario, 1 | 4 | 5 | 18 | 21);
             let (input, output, trades) = fixture();
             let mut oos = JointOos::open(&input, &output, 1199000, "s".into(), "r".into()).unwrap();
             let phases = json!([{"phase":120,"direction":[0.5],"path":vec![1.;6],"wall":vec![0.;30]},
@@ -1279,17 +2226,231 @@ mod tests {
                         20.,
                         5.,
                     ));
+                    if scenario == 11 {
+                        wall.walls[0].state =
+                            trading_core::liquidity_wall_v2::WallLifecycleStateV2::Forming;
+                        wall.walls[0].disappeared_count = 1;
+                        wall.walls[0].consecutive_updates = 1;
+                    }
+                    if scenario == 12 {
+                        wall.walls.clear();
+                    }
+                    if scenario >= 14 {
+                        wall.near_book = Some(serde_json::from_value(json!({
+                            "schema_version":"near_book_evidence.v1",
+                            "observed_at_ms":generated + if scenario == 15 { 2100 } else { 0 },
+                            "depth_update_id":second,"reference_mid_price":100.,
+                            "bid":{"observed_extent_bps":50.,"bands":[],"largest_levels":[{"price":99.99,"distance_bps":1.,"quantity":200.,"notional_usdt":19998.}]},
+                            "ask":{"observed_extent_bps":50.,"bands":[],"largest_levels":[]}
+                        })).unwrap());
+                        if scenario >= 20 {
+                            wall.run_id = "candidate-source-A".into();
+                            wall.config_hash = "peer-policy-A".into();
+                            use trading_core::liquidity_candidates_v3::{
+                                detect_liquidity_candidates_v3, CandidateLevelV3,
+                                CandidatePeerStatisticsV3, CandidatePolicyV3,
+                                LiquidityCandidateEvidenceV3, CANDIDATE_POLICY_V3,
+                            };
+                            let policy = CandidatePolicyV3::default();
+                            let bid = detect_liquidity_candidates_v3(
+                                trading_core::liquidity_domain::LiquiditySide::Below,
+                                100.,
+                                200_000_000.,
+                                &[CandidateLevelV3 {
+                                    price: 99.99,
+                                    quantity: 10000.,
+                                    peer_median_notional: Some(1000.),
+                                }],
+                                &policy,
+                            )
+                            .unwrap();
+                            wall.near_book.as_mut().unwrap().candidate_admission =
+                                Some(LiquidityCandidateEvidenceV3 {
+                                    schema_version: "liquidity_candidate_evidence.v3".into(),
+                                    policy_version: if scenario == 22 {
+                                        "unknown-future-policy"
+                                    } else {
+                                        CANDIDATE_POLICY_V3
+                                    }
+                                    .into(),
+                                    policy,
+                                    peer_statistics: CandidatePeerStatisticsV3 {
+                                        method: "fixture_supplied_median.v1".into(),
+                                        local_peer_levels: 50,
+                                        minimum_peer_levels: 20,
+                                    },
+                                    bid: Some(bid),
+                                    ask: Some(Default::default()),
+                                    rejections: vec![],
+                                });
+                        }
+                        if matches!(scenario, 14 | 15 | 20 | 22) {
+                            wall.walls.clear();
+                        }
+                        if scenario == 16 {
+                            wall.walls[0].attribution_pending = true;
+                        }
+                        if scenario == 17 {
+                            wall.walls[0].book_presence =
+                                Some(trading_core::liquidity_wall_v2::WallBookPresenceV1 {
+                                    observed_at_ms: generated,
+                                    depth_update_id: second as u64,
+                                    visible: true,
+                                    qualified_as_wall: false,
+                                });
+                        }
+                        if scenario == 18 || scenario == 19 {
+                            let mut residual = wall.walls[0].clone();
+                            residual.wall_id = "pending-residual".into();
+                            residual.attribution_pending = true;
+                            residual.interpretation =
+                                trading_core::liquidity_wall_v2::WallInterpretationV2::Unresolved;
+                            residual.book_presence =
+                                Some(trading_core::liquidity_wall_v2::WallBookPresenceV1 {
+                                    observed_at_ms: generated,
+                                    depth_update_id: second as u64,
+                                    visible: true,
+                                    qualified_as_wall: false,
+                                });
+                            if scenario == 19 {
+                                wall.walls.clear();
+                            }
+                            wall.walls.push(residual);
+                            // The shared shock/event policy must stay strict.
+                            assert!(
+                                !crate::shock_candidate_oos::wall_snapshot_is_training_grade(
+                                    &wall, generated
+                                )
+                            );
+                        }
+                    }
+                    if scenario == 13 {
+                        let mut historical = wall.walls[0].clone();
+                        historical.wall_id = "historical-ask".into();
+                        historical.side = trading_core::liquidity_domain::LiquiditySide::Above;
+                        historical.state =
+                            trading_core::liquidity_wall_v2::WallLifecycleStateV2::Forming;
+                        historical.disappeared_count = 1;
+                        historical.consecutive_updates = 1;
+                        wall.walls.push(historical);
+                    }
+                    if second == 150 && scenario == 4 {
+                        wall.agg_trade_age_ms = Some(5000);
+                    }
+                    if second == 150 && scenario == 6 {
+                        wall.depth_sequence_continuous = false;
+                    }
+                    if second >= 150 && scenario == 7 {
+                        wall.run_id = "restarted-source".into();
+                    }
                     sidecar.observe_wall(wall, now, now);
+                    if second == 150 && scenario == 5 {
+                        sidecar.source_unavailable("WALL_POLL_FAILED");
+                    }
+                    if second == 150 && scenario == 8 {
+                        let mut gap = crate::shock_candidate_oos::tests::wall_snapshot(now);
+                        gap.depth_sequence_continuous = false;
+                        sidecar.ingest_batch(vec![(now, gap)], true, false, now);
+                    }
+                    if second == 150 && scenario == 9 {
+                        sidecar.ingest_batch(vec![], false, true, now);
+                    }
+                    if second == 150 && scenario == 10 {
+                        let received = now - 2100;
+                        let mut gap = crate::shock_candidate_oos::tests::wall_snapshot(received);
+                        gap.depth_sequence_continuous = false;
+                        sidecar.ingest_batch(vec![(received, gap)], true, false, now);
+                    }
                 }
                 sidecar.capture(&f, now).unwrap();
                 oos.tick(&f, now).unwrap();
             }
             let p = &oos.predictions[0];
+            if scenario == 20 {
+                // A later source cannot relabel already frozen M2/M3 evidence.
+                let mut later = crate::shock_candidate_oos::tests::wall_snapshot(1381150);
+                later.run_id = "candidate-source-B".into();
+                later.config_hash = "peer-policy-B".into();
+                sidecar.observe_wall(later, 1381150, 1381150);
+            }
             sidecar.record(p, &oos, || 1381200).unwrap();
             sidecar.record(p, &oos, || 1381300).unwrap();
             assert_eq!(sidecar.predictions.len(), 1);
             let row = &sidecar.predictions[0];
+            assert_eq!(row["wall_input_audit"]["expert_used"], active);
+            assert_eq!(row["wall_input_audit"]["near_book_used_by_expert"], false);
+            assert_eq!(row["candidate_input_audit"]["used_by_frozen_expert"], false);
+            for phase in 0..2 {
+                if scenario >= 20 {
+                    assert_eq!(
+                        row["near_book_phases"][phase]["source_run_id"],
+                        "candidate-source-A"
+                    );
+                    assert_eq!(
+                        row["near_book_phases"][phase]["source_config_hash"],
+                        "peer-policy-A"
+                    );
+                    assert_eq!(
+                        row["near_book_phases"][phase]["evidence"]["candidate_admission"]["bid"]
+                            ["total_single_levels"],
+                        1
+                    );
+                    assert_eq!(
+                        row["candidate_input_audit"]["phases"][phase]["status"],
+                        if scenario == 22 {
+                            "UNSUPPORTED_POLICY"
+                        } else {
+                            "OBSERVATION_ONLY"
+                        }
+                    );
+                }
+                if matches!(scenario, 14 | 16 | 17 | 18 | 19 | 20 | 21 | 22) {
+                    assert_eq!(
+                        row["near_book_phases"][phase]["evidence"]["bid"]["largest_levels"][0]
+                            ["quantity"],
+                        200.
+                    );
+                    assert!(
+                        row["near_book_phases"][phase]["evidence"]["observed_at_ms"]
+                            .as_i64()
+                            .unwrap()
+                            <= 1320000 + phase as i64 * 60000
+                    );
+                } else {
+                    assert!(row["near_book_phases"][phase]["evidence"].is_null());
+                }
+            }
             assert!(row.get("outcome").is_none());
+            for phase in 0..2 {
+                let flow = &row["trade_phases"][phase];
+                assert_eq!(flow["horizon_ms"], 5000);
+                assert_eq!(flow["cutoff_ms"], 1320000 + phase as i64 * 60000);
+                assert!(flow["observed_trade_count"].as_u64().unwrap_or(0) > 0);
+            }
+            assert!(
+                crate::joint_microstructure_rebuild::live_wall_display::prediction_panel(row)
+                    .contains("主动买入"),
+                "scenario {scenario}: trades do not depend on wall availability"
+            );
+            if scenario == 13 {
+                assert_eq!(row["route"], "ORIGINAL_EXPERT_INPUT_UNAVAILABLE");
+                assert_eq!(row["input_rejection"], "WALL_SIDE_NOT_CURRENT:ask");
+            }
+            if matches!(scenario, 6 | 8 | 10) {
+                assert!(
+                    !row["wall_phases"][0].is_null(),
+                    "retain frozen evidence even when invalidated"
+                );
+                assert_eq!(row["input_rejection"], "WALL_DEPTH_SEQUENCE_GAP");
+            }
+            if scenario == 9 {
+                assert!(!row["wall_phases"][0].is_null());
+                assert_eq!(row["input_rejection"], "WALL_POLL_QUEUE_OVERFLOW");
+            }
+            if scenario == 7 {
+                assert!(!row["wall_phases"][0].is_null());
+                assert_eq!(row["input_rejection"], "WALL_SOURCE_IDENTITY_CHANGED");
+            }
             if active {
                 assert_eq!(row["route"], "ACTIVE_WALL_EXPERT");
                 assert_eq!(row["final"], json!([0.5, 0.25, 0.25]));
@@ -1299,6 +2460,19 @@ mod tests {
             assert_eq!(sidecar.report(&oos).unwrap()["pending"], 1);
             drop(sidecar);
             let recovered = LiveWall::open(&package, &paired_dir, &oos).unwrap();
+            if scenario == 0 {
+                let mut identity =
+                    atomic_json::read::<Value>(&paired_dir.join("identity.json")).unwrap();
+                identity
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("wall_evidence_policy");
+                atomic_json::write_pretty(&paired_dir.join("identity.json"), &identity).unwrap();
+                assert!(
+                    LiveWall::open(&package, &paired_dir, &oos).is_err(),
+                    "legacy evidence policy must not mix with repaired admission"
+                );
+            }
             oos.tick(&facts(&trades, 1801100), 1801100).unwrap();
             assert_eq!(recovered.report(&oos).unwrap()["scored"], 1);
             let late_dir = output.join("late_sidecar");
@@ -1306,6 +2480,152 @@ mod tests {
             late.record(&oos.predictions[0], &oos, || 1801100).unwrap();
             assert!(late.predictions.is_empty());
             assert_eq!(late.rejected_late, 1);
+        }
+    }
+    #[test]
+    fn v3_sidecar_is_causal_paired_recoverable_and_falls_back_exactly() {
+        use crate::joint_microstructure_rebuild::{
+            candidate_v3::{feature_names, Enhancement},
+            live_wall::LiveWall,
+            model::Model,
+        };
+        use trading_core::liquidity_candidates_v3::*;
+        for scenario in 0..8 {
+            let (input, output, trades) = fixture();
+            let mut oos = JointOos::open(&input, &output, 1199000, "s".into(), "r".into()).unwrap();
+            let names = feature_names().unwrap();
+            let expert = Model::fit(&[vec![0.; names.len()]], &[0], 1, 0, 1).unwrap();
+            let artifact_dir = output.join("v3_model");
+            fs::create_dir(&artifact_dir).unwrap();
+            let package = artifact_dir.join("wall_candidate.json");
+            let payload = json!({"schema_version":"joint_v3_probability_enhancement.v1","feature_protocol":"joint_candidate_v3_features.v1",
+                "variant":"wall","frozen_base_sha256":oos.model_sha256,"dataset_sha256":"b".repeat(64),"frozen_at_ms":1198000,
+                "selection":{"trained_through_ms":4,"selected_through_ms":5,"calibrated_through_ms":6,"weight":0.5,"feature_count":156},
+                "enhancement":Enhancement::new(names,expert,0.5).unwrap(),"actionable":false,"release_ready":false,"requires_prospective_validation":true});
+            atomic_json::write_pretty(&package, &payload).unwrap();
+            atomic_json::write_pretty(&artifact_dir.join("report.json"),&json!({"frozen_base_sha256":oos.model_sha256,"dataset_sha256":"b".repeat(64),
+                "artifact_sha256":{"wall_candidate.json":crate::raw_joint_model::sha(&package).unwrap()}})).unwrap();
+            let paired_dir = output.join("paired_v3");
+            let mut sidecar = LiveWall::open(&package, &paired_dir, &oos).unwrap();
+            for second in 1..=181 {
+                let now = 1200000 + second * 1000 + 100;
+                let f = facts(&trades, now);
+                if scenario != 1 && (scenario != 5 || matches!(second, 121 | 181)) {
+                    let generated = now - 1100;
+                    let mut wall = crate::shock_candidate_oos::tests::wall_snapshot(generated);
+                    wall.run_id = if scenario == 3 && second >= 150 {
+                        "restart"
+                    } else {
+                        "source"
+                    }
+                    .into();
+                    wall.config_hash = "config".into();
+                    if scenario == 2 && second == 150 {
+                        wall.depth_sequence_continuous = false;
+                    }
+                    let policy = CandidatePolicyV3::default();
+                    let bid = detect_liquidity_candidates_v3(
+                        trading_core::liquidity_domain::LiquiditySide::Below,
+                        100.,
+                        1_000_000.,
+                        &[CandidateLevelV3 {
+                            price: 99.99,
+                            quantity: 2000.,
+                            peer_median_notional: Some(1000.),
+                        }],
+                        &policy,
+                    )
+                    .unwrap();
+                    let candidate = LiquidityCandidateEvidenceV3 {
+                        schema_version: "liquidity_candidate_evidence.v3".into(),
+                        policy_version: CANDIDATE_POLICY_V3.into(),
+                        policy,
+                        peer_statistics: CandidatePeerStatisticsV3 {
+                            method: if scenario == 6 {
+                                "wrong"
+                            } else {
+                                "nearest_price_excluding_self_linear_median.v1"
+                            }
+                            .into(),
+                            local_peer_levels: 50,
+                            minimum_peer_levels: 20,
+                        },
+                        bid: Some(if scenario == 7 {
+                            Default::default()
+                        } else {
+                            bid
+                        }),
+                        ask: Some(Default::default()),
+                        rejections: vec![],
+                    };
+                    wall.near_book = Some(serde_json::from_value(json!({"schema_version":"near_book_evidence.v1","candidate_admission":candidate,
+                        "observed_at_ms":generated,"depth_update_id":second,"reference_mid_price":100.,
+                        "bid":{"observed_extent_bps":50.,"bands":[],"largest_levels":[]},"ask":{"observed_extent_bps":50.,"bands":[],"largest_levels":[]}})).unwrap());
+                    sidecar.observe_wall(wall, now, now);
+                }
+                if scenario == 4 && second == 150 {
+                    sidecar.source_unavailable("WALL_POLL_FAILED");
+                }
+                sidecar.capture(&f, now).unwrap();
+                oos.tick(&f, now).unwrap();
+            }
+            sidecar
+                .record(&oos.predictions[0], &oos, || 1381200)
+                .unwrap();
+            sidecar
+                .record(&oos.predictions[0], &oos, || 1381300)
+                .unwrap();
+            assert_eq!(sidecar.predictions.len(), 1);
+            let row = &sidecar.predictions[0];
+            let used = matches!(scenario, 0 | 4);
+            assert_eq!(
+                row["candidate_input_audit"]["used_by_frozen_expert"], used,
+                "scenario {scenario}"
+            );
+            if used {
+                assert_eq!(row["route"], "V3_WALL_ENHANCEMENT");
+                assert_eq!(
+                    row["candidate_input_audit"]["phases"][0]["status"],
+                    "USED_BY_V3"
+                );
+                assert_eq!(
+                    row["wall_capture_diagnostics"]["phases"][0]["captured"],
+                    true
+                );
+                assert!(row["wall_capture_diagnostics"]["phases"][0]["reason"].is_null());
+                assert_eq!(
+                    row["v3_feature_vector"]["values"].as_array().unwrap().len(),
+                    156
+                );
+                for phase in 0..2 {
+                    assert!(
+                        row["near_book_phases"][phase]["received_at_ms"]
+                            .as_i64()
+                            .unwrap()
+                            <= 1320000 + phase as i64 * 60000
+                    );
+                }
+                let card =
+                    crate::joint_microstructure_rebuild::live_wall_display::compact_prediction_card(
+                        &oos.predictions[0],
+                        Some(row),
+                        false,
+                    );
+                assert!(
+                    card.contains("V3墙增强") && card.contains("已用于概率"),
+                    "{card}"
+                );
+            } else {
+                assert_eq!(row["original"], row["final"], "scenario {scenario}");
+            }
+            let saved = row.clone();
+            drop(sidecar);
+            let recovered = LiveWall::open(&package, &paired_dir, &oos).unwrap();
+            assert_eq!(recovered.predictions[0], saved);
+            oos.tick(&facts(&trades, 1801100), 1801100).unwrap();
+            let report = recovered.report(&oos).unwrap();
+            assert_eq!(report["scored"], 1);
+            assert_eq!(report["wall_scored"], usize::from(used));
         }
     }
     #[test]
@@ -1328,7 +2648,54 @@ mod tests {
         assert!(oos.active.is_none());
         assert!(oos.rejected.contains_key("LATE_TRADE_AFTER_SECOND_FREEZE"));
         assert_eq!(oos.status, "DEGRADED:LATE_TRADE_AFTER_SECOND_FREEZE");
+        let rows: Vec<Value> = read_ledger(&output.join("rejections.csv")).unwrap();
+        let e = &rows.last().unwrap()["evidence"];
+        assert_eq!(e["schema_version"], "late_trade_freeze_diagnostic.v1");
+        assert_eq!(e["frozen_second_ms"], 1200000);
+        assert_eq!(
+            e["previous_max_trade_id"],
+            f.recent_agg_trades[f.recent_agg_trades.len() - 2]
+                .aggregate_trade_id
+                .unwrap()
+        );
+        assert_eq!(
+            e["offending_trade_id"],
+            f.recent_agg_trades
+                .last()
+                .unwrap()
+                .aggregate_trade_id
+                .unwrap()
+        );
+        assert_eq!(e["trade_event_at_ms"], 1200000);
+        assert_eq!(e["trade_received_at_ms"], 1201500);
+        assert_eq!(e["source_generated_at_ms"], 1201500);
+        assert_eq!(e["consumer_received_at_ms"], 1201500);
+        assert_eq!(e["previous_input_received_at_ms"], 1201100);
+        assert_eq!(e["received_before_previous_input"], false);
     }
+    #[test]
+    fn late_trade_diagnostic_distinguishes_received_early_but_published_later() {
+        let (input, output, trades) = fixture();
+        let mut oos =
+            JointOos::open(&input, &output, 1199000, "session".into(), "run".into()).unwrap();
+        let mut f = facts(&trades, 1201100);
+        oos.tick(&f, 1201100).unwrap();
+        let mut late = f.recent_agg_trades.last().unwrap().clone();
+        late.aggregate_trade_id = late.aggregate_trade_id.map(|i| i + 1);
+        late.ts = chrono::DateTime::from_timestamp_millis(1200000).unwrap();
+        late.local_received_at = chrono::DateTime::from_timestamp_millis(1200900).unwrap();
+        f.generated_at_ms = 1201500;
+        f.recent_agg_trades.push(late);
+        oos.tick(&f, 1201700).unwrap();
+        let rows: Vec<Value> = read_ledger(&output.join("rejections.csv")).unwrap();
+        let e = &rows.last().unwrap()["evidence"];
+        assert_eq!(e["received_before_previous_input"], true);
+        assert_eq!(e["trade_receive_to_publish_ms"], 600);
+        assert_eq!(e["publish_to_consumer_ms"], 200);
+        assert!(oos.active.is_none());
+        assert!(oos.predictions.is_empty());
+    }
+
     #[test]
     fn existing_complete_closed_minute_cache_avoids_ten_minute_preheat() {
         let (input, output, trades) = fixture();
@@ -1415,6 +2782,7 @@ mod tests {
             exchange_event_time: None,
             transaction_time: None,
             local_received_at: chrono::DateTime::from_timestamp_millis(received).unwrap(),
+            committed_frame: None,
         };
         let mut buffer = std::collections::BTreeMap::new();
         merge_trades(&mut buffer, &[t(10, 10, 11), t(11, 11, 12)], 20).unwrap();

@@ -6,30 +6,31 @@ use serde::{Deserialize, Serialize};
 use trading_core::oos_kernel::sha256_prefixed_parts;
 use trading_core::{
     crowd_entry_joint_path::{
-        JOINT_FRAME_SCHEMA_VERSION, JOINT_PATH_PROTOCOL_VERSION, JointPathBlockV1,
-        JointPathFeatureSpecV1, JointPathStepV1,
+        JointPathBlockV1, JointPathFeatureSpecV1, JointPathStepV1, JOINT_FRAME_SCHEMA_VERSION,
+        JOINT_PATH_PROTOCOL_VERSION,
     },
     crowd_entry_joint_path_model::{
-        CrowdEntryJointPathArtifactV1, JOINT_PATH_ARTIFACT_VERSION, JointPathCalibrationMethodV1,
-        JointPathCalibrationStateV1, JointPathCalibrationV1, JointPathValidationMetricsV1,
+        CrowdEntryJointPathArtifactV1, JointPathCalibrationMethodV1, JointPathCalibrationStateV1,
+        JointPathCalibrationV1, JointPathValidationMetricsV1, JOINT_PATH_ARTIFACT_VERSION,
     },
     crowd_entry_joint_path_monte_carlo::{
-        JointPathNeighborCacheV1, JointPathReadinessV1, JointPathSimulationConfig,
-        joint_path_feature_values, simulate_joint_paths_with_cache,
+        joint_path_feature_values, simulate_joint_paths_with_cache, JointPathNeighborCacheV1,
+        JointPathReadinessV1, JointPathSimulationConfig,
     },
 };
 
 use super::{
     calibration::{
-        FoldPredictionV1, apply_nested_calibration_selection, probability_metrics,
-        select_nested_prior_calibration,
+        apply_nested_calibration_selection, probability_metrics, select_nested_prior_calibration,
+        FoldPredictionV1,
     },
     dataset::{JointFrameDatasetV1, JointFrameOutcomeV1},
     report::{
+        build_replay_analysis, evaluate_artifact_acceptance_for_selection,
         ArtifactAcceptanceConfigV1, JointPathFoldReportV1, JointPathTrainingReportV1,
-        ReplayObservationV1, build_replay_analysis, evaluate_artifact_acceptance_for_selection,
+        ReplayObservationV1,
     },
-    walk_forward::{PurgedWalkForwardConfigV1, build_purged_walk_forward},
+    walk_forward::{build_purged_walk_forward, PurgedWalkForwardConfigV1},
 };
 
 const CALIBRATION_SELECTION_PROTOCOL_VERSION: &str = "crowd_entry_nested_prior_calibration.v1";

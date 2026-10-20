@@ -6,18 +6,18 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, ensure};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use anyhow::{ensure, Context};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use trading_core::{
     oos_kernel::sha256_hex,
     ten_minute_context::TenMinutePricingContextV1,
-    ten_minute_m0_probability::{M0FeatureValue, M0InternalFeature, build_m0_internal_input},
+    ten_minute_m0_probability::{build_m0_internal_input, M0FeatureValue, M0InternalFeature},
 };
-use trading_infra::depth_compact_contract::{DEPTH_COMPACT_SCHEMA_V1, DepthCompactSecondV1};
+use trading_infra::depth_compact_contract::{DepthCompactSecondV1, DEPTH_COMPACT_SCHEMA_V1};
 use trading_infra::storage::{
-    atomic_file::{Durability, WritePolicy, write_bytes},
+    atomic_file::{write_bytes, Durability, WritePolicy},
     atomic_json::pretty_bytes,
     directory_publish::{publish_idempotent_directory, unique_staging_path, valid_artifact_id},
 };

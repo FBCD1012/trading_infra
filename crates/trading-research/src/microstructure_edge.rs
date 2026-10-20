@@ -677,7 +677,7 @@ fn latency_bucket(value: Option<i64>) -> &'static str {
 
 #[cfg(test)]
 mod bootstrap_tests {
-    use super::{BLOCK_BOOTSTRAP_MS, block_bootstrap_ci};
+    use super::{block_bootstrap_ci, BLOCK_BOOTSTRAP_MS};
 
     #[test]
     fn block_bootstrap_varies_when_power_of_two_blocks_have_different_edges() {

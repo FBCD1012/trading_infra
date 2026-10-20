@@ -156,6 +156,21 @@ pub fn derive(evidence: &MicrostructureEvidenceV1) -> Result<DescriptiveMarketSt
             required_components: 5,
         });
     };
+    // The directional facts are intentionally still published during live
+    // warm-up, but a state label must not imply a complete market regime until
+    // the 20 closed one-minute candles are causally available.
+    if evidence.regime.facts.is_none() {
+        return Ok(DescriptiveMarketStateV1 {
+            protocol: PROTOCOL.into(),
+            evidence_identity_sha256: evidence.identity_sha256.clone(),
+            label: DescriptiveLabelV1::InsufficientEvidence,
+            direction: None,
+            supporting_fact_ids: vec![],
+            contradicting_fact_ids: vec!["regime.unavailable".into()],
+            available_components,
+            required_components: 5,
+        });
+    }
     let Some(direction) = pressure_direction(&trade.horizons, &mut supporting, &mut contradicting)?
     else {
         return Ok(DescriptiveMarketStateV1 {

@@ -1,11 +1,11 @@
 use super::{
-    features::{FEATURE_PROTOCOL_V2, Variant, project_v2 as project},
+    features::{project_v2 as project, Variant, FEATURE_PROTOCOL_V2},
     model::{Model, Probability},
     splits::chronological,
 };
 use crate::{fixed_joint_oos::FrozenJoint, raw_joint_model::sha};
-use anyhow::{Context, Result, ensure};
-use serde_json::{Value, json};
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
 use std::{fs, path::Path};
 use trading_infra::storage::atomic_json;
 

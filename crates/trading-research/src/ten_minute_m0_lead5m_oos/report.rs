@@ -1,6 +1,6 @@
 use super::*;
 use trading_core::bootstrap::{legacy_percentile_interval, xorshift64};
-use trading_core::probability_calibration::{SoftCalibrationObservation, soft_calibration_summary};
+use trading_core::probability_calibration::{soft_calibration_summary, SoftCalibrationObservation};
 use trading_core::probability_metrics::binary_log_loss;
 use trading_core::probability_metrics::optional_binary_auc;
 

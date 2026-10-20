@@ -153,6 +153,23 @@ impl std::error::Error for WebSocketTransportError {}
 
 #[derive(Debug, Clone)]
 pub enum WebSocketTransportEvent {
+    /// Monotonic, diagnostic-only progress. Never advances feed freshness.
+    ReadProgress {
+        connection_id: u64,
+        timer_lateness_us: u64,
+        business_frames: u64,
+        business_bytes: u64,
+        last_frame_age_ms: u64,
+        last_business_age_ms: Option<u64>,
+        max_business_gap_us: u64,
+        queue_used: usize,
+        queue_high_water: usize,
+        queue_capacity: usize,
+        backpressure_active: bool,
+        backpressure_count: u64,
+        backpressure_current_us: u64,
+        backpressure_total_us: u64,
+    },
     PingSent {
         ping_id: u64,
     },
@@ -349,6 +366,7 @@ where
     let mut last_frame = Instant::now();
     let mut last_business: Option<Instant> = None;
     let mut ready_business_frames = 0_usize;
+    let mut progress = ReadProgress::new();
     loop {
         let pong_deadline = pending
             .as_ref()
@@ -377,6 +395,9 @@ where
                 next_ping = Instant::now() + settings.interval;
                 observe(&hook, WebSocketTransportEvent::PingSent { ping_id });
             }
+            _ = sleep_until(progress.next_sample) => {
+                progress.emit(&hook, connection, &sender, last_frame, last_business);
+            }
             message = socket.next() => {
                 let Some(message) = message else { return Ok(()); };
                 let message = message.context("WebSocket transport read failed")?;
@@ -397,10 +418,12 @@ where
                     }
                     Message::Close(_) => return Ok(()),
                     Message::Text(_) | Message::Binary(_) => {
+                        progress.business_frame(last_frame, last_business, message.len());
                         last_business = Some(last_frame);
                         let value = ReceivedWebSocketMessage { message, received_at: Utc::now() };
                         match sender.try_send(value) {
                             Ok(()) => {
+                                progress.observe_queue(&sender);
                                 ready_business_frames += 1;
                                 if ready_business_frames >= settings.fair_read_batch {
                                     ready_business_frames = 0;
@@ -414,6 +437,7 @@ where
                                     return Err(WebSocketTransportError::ReceiveQueueOverflow { capacity: settings.message_queue_capacity }.into());
                                 }
                                 let mut queued = Some(value);
+                                progress.begin_backpressure(&sender);
                                 loop {
                                     let queued_pong_deadline = pending.as_ref().map_or(
                                         next_ping,
@@ -430,6 +454,8 @@ where
                                         _ = sender.closed() => return Ok(()),
                                         permit = sender.reserve() => {
                                             permit.map_err(|_| anyhow::anyhow!("WebSocket durable receive queue closed"))?.send(queued.take().unwrap());
+                                            progress.end_backpressure();
+                                            progress.observe_queue(&sender);
                                             break;
                                         }
                                         _ = sleep_until(queued_pong_deadline), if pending.is_some() => {
@@ -452,6 +478,9 @@ where
                                             next_ping = Instant::now() + settings.interval;
                                             observe(&hook, WebSocketTransportEvent::PingSent { ping_id });
                                         }
+                                        _ = sleep_until(progress.next_sample) => {
+                                            progress.emit(&hook, connection, &sender, last_frame, last_business);
+                                        }
                                     }
                                 }
                             }
@@ -462,6 +491,105 @@ where
             }
         }
     }
+}
+
+/// Fixed-rate telemetry only: no wall clocks, payload parsing, or admission rules.
+struct ReadProgress {
+    next_sample: Instant,
+    business_frames: u64,
+    business_bytes: u64,
+    max_business_gap_us: u64,
+    queue_high_water: usize,
+    backpressure_since: Option<Instant>,
+    backpressure_count: u64,
+    backpressure_total_us: u64,
+}
+
+impl ReadProgress {
+    fn new() -> Self {
+        Self {
+            next_sample: Instant::now() + Duration::from_secs(1),
+            business_frames: 0,
+            business_bytes: 0,
+            max_business_gap_us: 0,
+            queue_high_water: 0,
+            backpressure_since: None,
+            backpressure_count: 0,
+            backpressure_total_us: 0,
+        }
+    }
+
+    fn business_frame(&mut self, now: Instant, previous: Option<Instant>, bytes: usize) {
+        self.business_frames = self.business_frames.saturating_add(1);
+        self.business_bytes = self.business_bytes.saturating_add(bytes as u64);
+        if let Some(previous) = previous {
+            self.max_business_gap_us = self
+                .max_business_gap_us
+                .max(micros(now.duration_since(previous)));
+        }
+    }
+
+    fn observe_queue<T>(&mut self, sender: &mpsc::Sender<T>) {
+        self.queue_high_water = self
+            .queue_high_water
+            .max(sender.max_capacity() - sender.capacity());
+    }
+
+    fn begin_backpressure<T>(&mut self, sender: &mpsc::Sender<T>) {
+        self.observe_queue(sender);
+        self.backpressure_count = self.backpressure_count.saturating_add(1);
+        self.backpressure_since = Some(Instant::now());
+    }
+
+    fn end_backpressure(&mut self) {
+        if let Some(since) = self.backpressure_since.take() {
+            self.backpressure_total_us = self
+                .backpressure_total_us
+                .saturating_add(micros(since.elapsed()));
+        }
+    }
+
+    fn emit<T>(
+        &mut self,
+        hook: &Option<ConnectionEstablishedHook>,
+        connection_id: u64,
+        sender: &mpsc::Sender<T>,
+        last_frame: Instant,
+        last_business: Option<Instant>,
+    ) {
+        let now = Instant::now();
+        let backpressure_current_us = self
+            .backpressure_since
+            .map_or(0, |t| micros(now.duration_since(t)));
+        observe(
+            hook,
+            WebSocketTransportEvent::ReadProgress {
+                connection_id,
+                timer_lateness_us: micros(now.saturating_duration_since(self.next_sample)),
+                business_frames: self.business_frames,
+                business_bytes: self.business_bytes,
+                last_frame_age_ms: now.duration_since(last_frame).as_millis() as u64,
+                last_business_age_ms: last_business
+                    .map(|t| now.duration_since(t).as_millis() as u64),
+                max_business_gap_us: self.max_business_gap_us,
+                queue_used: sender.max_capacity() - sender.capacity(),
+                queue_high_water: self.queue_high_water,
+                queue_capacity: sender.max_capacity(),
+                backpressure_active: self.backpressure_since.is_some(),
+                backpressure_count: self.backpressure_count,
+                backpressure_current_us,
+                backpressure_total_us: self
+                    .backpressure_total_us
+                    .saturating_add(backpressure_current_us),
+            },
+        );
+        // Skip missed ticks, rather than producing a burst after a scheduler pause.
+        self.next_sample = now + Duration::from_secs(1);
+    }
+}
+
+fn micros(duration: Duration) -> u64 {
+    u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]

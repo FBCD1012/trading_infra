@@ -42,6 +42,7 @@ pub struct AggTradeSample {
     pub exchange_event_time: Option<DateTime<Utc>>,
     pub transaction_time: Option<DateTime<Utc>>,
     pub local_received_at: DateTime<Utc>,
+    pub committed_frame: Option<trading_core::market_ingress::CommittedMarketFrameEvidenceV1>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -439,6 +440,7 @@ mod tests {
             exchange_event_time: Some(now - Duration::seconds(8)),
             transaction_time: Some(now - Duration::seconds(8)),
             local_received_at: now - Duration::seconds(8),
+            committed_frame: None,
         });
         buffer.push(AggTradeSample {
             aggregate_trade_id: None,
@@ -451,6 +453,7 @@ mod tests {
             exchange_event_time: Some(now - Duration::seconds(5)),
             transaction_time: Some(now - Duration::seconds(5)),
             local_received_at: now - Duration::seconds(5),
+            committed_frame: None,
         });
         buffer.push(AggTradeSample {
             aggregate_trade_id: None,
@@ -463,6 +466,7 @@ mod tests {
             exchange_event_time: Some(now - Duration::seconds(1)),
             transaction_time: Some(now - Duration::seconds(1)),
             local_received_at: now - Duration::seconds(1),
+            committed_frame: None,
         });
 
         let tracker = RealizedVolatilityTracker::default();
@@ -498,6 +502,7 @@ mod tests {
                 exchange_event_time: None,
                 transaction_time: None,
                 local_received_at: now - Duration::seconds(offset),
+                committed_frame: None,
             });
         }
 
@@ -547,6 +552,7 @@ mod tests {
                 exchange_event_time: None,
                 transaction_time: None,
                 local_received_at: now - Duration::seconds(offset),
+                committed_frame: None,
             });
         }
 
@@ -585,6 +591,7 @@ mod tests {
                 exchange_event_time: None,
                 transaction_time: None,
                 local_received_at: now - Duration::seconds(offset),
+                committed_frame: None,
             });
         }
 
@@ -617,6 +624,7 @@ mod tests {
                 exchange_event_time: None,
                 transaction_time: None,
                 local_received_at: now - Duration::seconds(offset),
+                committed_frame: None,
             });
         }
 
@@ -668,6 +676,7 @@ mod tests {
                 exchange_event_time: None,
                 transaction_time: None,
                 local_received_at: now - Duration::seconds(offset),
+                committed_frame: None,
             });
         }
 
@@ -703,6 +712,7 @@ mod tests {
                 exchange_event_time: None,
                 transaction_time: None,
                 local_received_at: now - Duration::seconds(offset),
+                committed_frame: None,
             });
         }
 
@@ -735,6 +745,7 @@ mod tests {
                 exchange_event_time: None,
                 transaction_time: None,
                 local_received_at: now - Duration::seconds(offset),
+                committed_frame: None,
             });
         }
 
@@ -776,6 +787,7 @@ mod tests {
             exchange_event_time: Some(now - Duration::seconds(30)),
             transaction_time: Some(now - Duration::seconds(30)),
             local_received_at: now - Duration::seconds(30),
+            committed_frame: None,
         });
 
         let tracker = RealizedVolatilityTracker::default();

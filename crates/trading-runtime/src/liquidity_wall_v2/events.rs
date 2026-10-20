@@ -18,7 +18,16 @@ pub fn project_lifecycle_events(
         .filter_map(|wall| {
             let old = previous_by_id.get(wall.wall_id.as_str()).copied();
             old.is_none_or(|value| {
-                value.state != wall.state || value.interpretation != wall.interpretation
+                value.state != wall.state
+                    || value.interpretation != wall.interpretation
+                    || value
+                        .book_presence
+                        .as_ref()
+                        .map(|p| (p.visible, p.qualified_as_wall))
+                        != wall
+                            .book_presence
+                            .as_ref()
+                            .map(|p| (p.visible, p.qualified_as_wall))
             })
             .then(|| LiquidityApiEventV2 {
                 schema_version: "liquidity_api_event.v2".into(),
@@ -91,6 +100,30 @@ mod tests {
         engine
             .snapshot(1_000)
             .to_api_snapshot("BTCUSDT", "run", "hash", false, 1_000)
+    }
+
+    #[test]
+    fn qualification_change_is_archived_even_without_a_lifecycle_state_change() {
+        let previous = snapshot();
+        let mut next = previous.clone();
+        next.walls[0]
+            .book_presence
+            .as_mut()
+            .unwrap()
+            .qualified_as_wall = false;
+        next.walls[0].last_depth_update_id += 1;
+        let events = project_lifecycle_events(&previous, &next, "BTCUSDT");
+        assert_eq!(events.len(), 1);
+        assert!(
+            !events[0]
+                .event
+                .observation
+                .book_presence
+                .as_ref()
+                .unwrap()
+                .qualified_as_wall
+        );
+        assert!(project_lifecycle_events(&next, &next, "BTCUSDT").is_empty());
     }
 
     #[test]

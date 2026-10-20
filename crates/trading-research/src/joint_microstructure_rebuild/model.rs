@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 pub type Probability = [f64; 3];
 #[derive(Clone, Serialize, Deserialize)]

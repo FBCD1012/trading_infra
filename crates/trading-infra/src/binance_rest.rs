@@ -790,6 +790,7 @@ pub fn parse_futures_agg_trades(
             is_buyer_maker: response.is_buyer_maker,
             trade_time: response.trade_time,
             local_received_at,
+            committed_frame: None,
         })
         .collect())
 }

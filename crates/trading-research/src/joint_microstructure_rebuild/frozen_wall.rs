@@ -1,12 +1,12 @@
 //! Frozen research candidate. Live recording/settlement is deliberately separate.
 use super::{
-    features::{FEATURE_PROTOCOL_V2, Variant, project_v2},
+    features::{project_v2, Variant, FEATURE_PROTOCOL_V2},
     model::{Model, Probability},
     wall_gate,
 };
 use crate::{fixed_joint_oos::FrozenJoint, raw_joint_model::sha};
-use anyhow::{Context, Result, ensure};
-use serde_json::{Value, json};
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
 
@@ -170,7 +170,7 @@ fn valid_probability(p: Probability) -> bool {
     p.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v))
         && (p.iter().sum::<f64>() - 1.).abs() < 1e-8
 }
-fn validate_tree_model(v: &Value, width: usize) -> Result<()> {
+pub(crate) fn validate_tree_model(v: &Value, width: usize) -> Result<()> {
     ensure!(
         v["width"].as_u64() == Some(width as u64)
             && v["learning_rate"]
@@ -311,12 +311,10 @@ mod tests {
         ));
         fs::create_dir(&root).unwrap();
         let output = root.join("candidate");
-        assert!(
-            publish(&output, &json!({}), &json!({}), |_| anyhow::bail!(
-                "injected verification failure"
-            ))
-            .is_err()
-        );
+        assert!(publish(&output, &json!({}), &json!({}), |_| anyhow::bail!(
+            "injected verification failure"
+        ))
+        .is_err());
         assert!(!output.exists());
         publish(
             &output,
@@ -374,10 +372,9 @@ mod tests {
             fallback["final"][0].as_f64().unwrap().to_bits(),
             p.to_bits()
         );
-        assert!(
-            c.predict(600000, 780100, p, "wrong", &Value::Null, None)
-                .is_err()
-        );
+        assert!(c
+            .predict(600000, 780100, p, "wrong", &Value::Null, None)
+            .is_err());
         let wall = json!({"schema_version":"shock_candidate_future_oos.v3","window_start_ms":600000,"phase_ms":180000,
             "cutoff_ms":780000,"observed_at_ms":780100,"dynamic_wall":{"schema_version":"dynamic_wall_frame.v1",
             "cutoff_ms":780000,"latest_snapshot_ms":779900,"quality_reasons":[],"bid":{"wall_id":"b","visible_wall_count":1}}});

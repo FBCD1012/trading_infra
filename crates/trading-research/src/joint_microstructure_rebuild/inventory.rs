@@ -1,7 +1,7 @@
 use super::data::{profile_observations, validate_dataset_row};
 use crate::fixed_joint_oos::FrozenJoint;
-use anyhow::{Context, Result, ensure};
-use serde_json::{Value, json};
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},

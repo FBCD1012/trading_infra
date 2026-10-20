@@ -32,6 +32,64 @@ struct Fixture {
 }
 
 #[tokio::test]
+async fn failed_wall_checkpoint_reaches_checked_analysis_shutdown() {
+    let fixture = fixture();
+    let recorder = fixture.state.wall_recorder.as_ref().unwrap();
+    recorder
+        .try_record_lifecycle(1000, serde_json::json!({"state":"forming"}))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while recorder.stats().lifecycle_rows_written == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(recorder.stats().lifecycle_rows_written, 1);
+    let staging = fixture
+        .root
+        .join("wall/wall_lifecycle/BTCUSDT/test/1970/01/01/.00.csv.staging");
+    let retained = staging.with_extension("test-retained");
+    std::fs::rename(&staging, &retained).unwrap();
+    let result = fixture.state.finish_checked();
+    fixture.maintenance.shutdown().await.unwrap();
+    fixture.maintenance_task.await.unwrap();
+    assert!(result.is_err());
+    assert!(retained.exists());
+    std::fs::remove_dir_all(fixture.root).unwrap();
+}
+
+#[tokio::test]
+async fn live_shutdown_leaves_wall_checkpoint_instead_of_compressing_partition() {
+    let fixture = fixture();
+    fixture
+        .state
+        .wall_recorder
+        .as_ref()
+        .unwrap()
+        .try_record_lifecycle(1_000, serde_json::json!({"state": "forming"}))
+        .unwrap();
+    fixture.state.finish();
+    fixture.maintenance.shutdown().await.unwrap();
+    fixture.maintenance_task.await.unwrap();
+    let directory = fixture
+        .root
+        .join("wall/wall_lifecycle/BTCUSDT/test/1970/01/01");
+    let files: Vec<_> = std::fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert!(
+        files
+            .iter()
+            .any(|path| path.extension().is_some_and(|ext| ext == "staging"))
+    );
+    assert!(
+        !files
+            .iter()
+            .any(|path| path.to_string_lossy().ends_with(".manifest.json"))
+    );
+    std::fs::remove_dir_all(fixture.root).unwrap();
+}
+
+#[tokio::test]
 async fn slow_wall_publication_does_not_block_ordered_analysis() {
     let fixture = fixture();
     let worker = OrderedAnalysisWorker::start(
@@ -501,6 +559,7 @@ fn trade(id: u64, at: DateTime<Utc>) -> AggTradeSample {
         exchange_event_time: Some(at),
         transaction_time: Some(at),
         local_received_at: at,
+        committed_frame: None,
     }
 }
 
@@ -531,6 +590,14 @@ fn input(
         .collect::<Vec<_>>()
         .into();
     DepthAnalysisInput {
+        aggregate_depth_event_at_ms: Some(received.timestamp_millis()),
+        snapshot_depth_coverage: bids.last().zip(asks.last()).map(|(bid, ask)| {
+            trading_core::range_depth::SnapshotDepthCoverageV1 {
+                snapshot_update_id: 0,
+                bid_floor_price: bid.price,
+                ask_ceiling_price: ask.price,
+            }
+        }),
         execution_since_ms: Some(received.timestamp_millis() - 100),
         trade_connection_ms: None,
         metadata: DepthDeltaTapeMetadata {
@@ -561,6 +628,7 @@ fn input(
             local_received_at: received,
         }),
         trade_stream_healthy: true,
+        trade_transport: None,
         consumed_trade_through_ms: Some(received.timestamp_millis() - 20),
         receipt_interval_complete: true,
     }
@@ -613,6 +681,22 @@ async fn worker_full_depth_result_matches_synchronous_engine_and_keeps_source_id
         .unwrap()
         .unwrap();
     let result = fixture.snapshot_rx.borrow().clone();
+    let aggregate = result
+        .aggregate_depth
+        .as_ref()
+        .expect("worker publishes range depth");
+    assert_eq!(aggregate.depth_update_id, 1);
+    assert_eq!(aggregate.received_at_ms, r);
+    assert_eq!(
+        aggregate.snapshot_coverage.unwrap().bid_floor_price,
+        99990.0
+    );
+    assert!(
+        aggregate
+            .bands
+            .iter()
+            .all(|b| !b.bid.coverage_complete && !b.ask.coverage_complete)
+    );
     expected.observe_depth_at(expected_frame, result.generated_at.timestamp_millis());
     let pure = expected.snapshot(result.generated_at.timestamp_millis());
     assert_eq!(result.bid_segments, pure.bid_segments);
@@ -631,6 +715,137 @@ async fn worker_full_depth_result_matches_synchronous_engine_and_keeps_source_id
     fixture.maintenance.shutdown().await.unwrap();
     fixture.maintenance_task.await.unwrap();
     std::fs::remove_dir_all(fixture.root).unwrap();
+}
+
+#[tokio::test]
+async fn wall_trade_input_is_bound_to_the_analysis_workers_applied_trade() {
+    for applied_id in [42, 43] {
+        let mut fixture = fixture();
+        let worker = OrderedAnalysisWorker::start(
+            fixture.state,
+            32,
+            8,
+            DepthAnalysisState::reset,
+            DepthAnalysisState::finish,
+            || {},
+        )
+        .unwrap();
+        let mut frame = input(1, 1000, Arc::from([]), Arc::from([]));
+        let at = Utc::now();
+        frame.trade_transport = Some(trading_core::liquidity_service::AggTradeTransportV1 {
+            schema_version: "agg_trade_transport.v1".into(),
+            observed_at_ms: at.timestamp_millis(),
+            connected: true,
+            connected_at_ms: Some(at.timestamp_millis() - 10_000),
+            outage_started_ms: None,
+            ingestion: Some(trading_core::liquidity_service::AggTradeIngestionV1 {
+                schema_version: "agg_trade_ingestion.v1".into(),
+                observed_at_ms: at.timestamp_millis(),
+                received_sequence: 100,
+                durable_sequence: 100,
+                consumed_sequence: 100,
+                runtime_queue_frames: 0,
+                applied_trade_id: Some(42),
+                gap_count: 0,
+                parse_rejections: 0,
+                healthy: true,
+            }),
+        });
+        assert!(worker.offer(true, move |state, generation| {
+            state.trade(trade(applied_id, at - chrono::Duration::seconds(3)), true);
+            state.depth(frame, generation);
+        }));
+        tokio::time::timeout(Duration::from_secs(5), fixture.snapshot_rx.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        let snapshot = fixture.snapshot_rx.borrow().clone();
+        let evidence = snapshot
+            .trade_input
+            .as_ref()
+            .expect("as-of trade receipt published");
+        assert_eq!(evidence.applied_trade_id, Some(applied_id));
+        assert_eq!(
+            evidence.locally_caught_up_at(snapshot.generated_at.timestamp_millis()),
+            applied_id == 42
+        );
+        let mut invalid = snapshot.clone();
+        crate::liquidity_wall_v2::freshness::invalidate_snapshot(&mut invalid);
+        assert!(invalid.trade_input.is_none());
+        worker.shutdown().unwrap();
+        fixture.maintenance.shutdown().await.unwrap();
+        fixture.maintenance_task.await.unwrap();
+        std::fs::remove_dir_all(fixture.root).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn worker_keeps_range_facts_when_exchange_clock_is_ahead() {
+    let mut fixture = fixture();
+    let worker = OrderedAnalysisWorker::start(
+        fixture.state,
+        32,
+        8,
+        DepthAnalysisState::reset,
+        DepthAnalysisState::finish,
+        || {},
+    )
+    .unwrap();
+    let mut results = Vec::new();
+    for (id, offset) in [(1, 10), (2, 17)] {
+        let mut frame = input(id, 100, Arc::from([]), Arc::from([]));
+        let received = frame.metadata.received_time_ms;
+        frame.aggregate_depth_event_at_ms = Some(received + offset);
+        frame.metadata.exchange_event_time_ms = Some(received + offset);
+        assert!(worker.offer(true, move |state, generation| {
+            state.depth(frame, generation)
+        }));
+        tokio::time::timeout(Duration::from_secs(5), fixture.snapshot_rx.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        results.push((
+            fixture.snapshot_rx.borrow_and_update().clone(),
+            received,
+            offset,
+        ));
+    }
+    // Drain all owned workers even if an evidence assertion below fails.
+    tokio::task::spawn_blocking(move || worker.shutdown())
+        .await
+        .unwrap()
+        .unwrap();
+    fixture.maintenance.shutdown().await.unwrap();
+    fixture.maintenance_task.await.unwrap();
+    std::fs::remove_dir_all(fixture.root).unwrap();
+    for (result, received, offset) in results {
+        let adaptive = serde_json::to_value(&result.adaptive_depth).unwrap();
+        assert_eq!(
+            adaptive["local_clock"]["quality_epoch"], 0,
+            "cross-machine ordering alone must not advance the local-availability epoch"
+        );
+        assert_eq!(
+            adaptive["local_clock"]["last_ahead"]["received_at_ms"],
+            received
+        );
+        assert_eq!(
+            adaptive["local_clock"]["last_ahead"]["exchange_event_at_ms"],
+            received + offset
+        );
+        assert!(adaptive["quality_epoch"].as_u64().unwrap() > 0);
+        let depth = result
+            .aggregate_depth
+            .expect("ahead exchange clock erased depth at publication");
+        assert_eq!(depth.received_at_ms, received);
+        assert_eq!(depth.exchange_event_at_ms, received + offset);
+        assert!(result.depth_sequence_continuous);
+        assert!(
+            depth
+                .bands
+                .iter()
+                .all(|b| !b.bid.coverage_complete && !b.ask.coverage_complete)
+        );
+    }
 }
 
 #[tokio::test]

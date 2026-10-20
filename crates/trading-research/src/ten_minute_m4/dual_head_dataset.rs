@@ -5,8 +5,8 @@ use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    M4RecoveryHead, M4RecoveryLedger, M4RecoveryQuality, recovery_row_is_trainable_for_head,
-    validate_recovery_ledger,
+    recovery_row_is_trainable_for_head, validate_recovery_ledger, M4RecoveryHead, M4RecoveryLedger,
+    M4RecoveryQuality,
 };
 
 pub const M4_DUAL_HEAD_DATASET_SCHEMA_VERSION: &str = "ten-minute-m4-dual-head-dataset.v3";

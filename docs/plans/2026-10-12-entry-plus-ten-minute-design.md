@@ -46,12 +46,17 @@ The first version contains:
 - frozen original M2/M3 + Path probabilities and their delta, treated as features rather than final probabilities;
 - the complete M2 and M3 path vector already available before the cutoff;
 - observed trade pressure, displacement, response efficiency, acceleration, and multi-scale trade state;
+- causal microstructure summaries over 5/15/30/60/120/180 seconds, including trade count, quote volume, signed aggressive notional, displacement, range, traveled path, and path efficiency;
+- the six most recent fully closed one-minute candles, represented by return, range, wick geometry, close location, quote volume, and aggressive-side balance;
+- five-, ten-, and twenty-minute candle-state summaries for trend efficiency, realized volatility, direction changes, volume, and pressure;
 - realized displacement from T0 strike to entry reference, so an already-consumed move is explicit;
 - distance from entry to recent local extremes and realized range/volatility through the cutoff;
 - continuous common certified radius and same-radius bid/ask imbalance when eligible;
 - explicit availability, age, continuity, radius, and provenance fields; missing depth takes a dedicated fallback route and is never encoded as zero liquidity.
 
 Same-wall lifecycle features remain outside version one because the current process evidence is sampled rather than a complete event history. They can be added only under a separately versioned feature protocol.
+
+The multi-scale trade and candle inputs require a continuously verified twenty-minute pre-decision history. A missing one-minute bucket or an unproven continuity boundary rejects the row as `ROLLING_TIMELINE_HISTORY`; it is never zero-filled. Trades after the planned decision cutoff cannot alter any inference feature. The entry-reference trade supplies identity and entry price only.
 
 ## Dataset And Model Structure
 

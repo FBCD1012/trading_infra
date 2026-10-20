@@ -420,12 +420,47 @@ impl<S: Send + 'static> OrderedAnalysisWorker<S> {
         }
         Ok(())
     }
+
+    /// Both task execution/join and durable finalization must have succeeded.
+    pub fn shutdown_with_finish_result(
+        self,
+        finished: mpsc::Receiver<anyhow::Result<()>>,
+    ) -> anyhow::Result<()> {
+        self.shutdown()?;
+        finished.try_recv().map_err(|error| {
+            anyhow::anyhow!("analysis finisher acknowledgement missing: {error}")
+        })?
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn successful_finisher_does_not_hide_failed_worker_shutdown() {
+        let (tx, rx) = mpsc::channel();
+        let finalized = Arc::new(AtomicBool::new(false));
+        let finished = finalized.clone();
+        let worker = OrderedAnalysisWorker::start(
+            (),
+            4,
+            2,
+            |_| {},
+            move |_| {
+                finished.store(true, Ordering::Release);
+                tx.send(Ok(())).unwrap();
+            },
+            || {},
+        )
+        .unwrap();
+        assert!(worker.offer(false, |_, _| panic!(
+            "injected task failure before successful finalization"
+        )));
+        assert!(worker.shutdown_with_finish_result(rx).is_err());
+        assert!(finalized.load(Ordering::Acquire));
+    }
 
     #[test]
     fn wait_before_capture_is_reported_against_the_full_task_origin() {

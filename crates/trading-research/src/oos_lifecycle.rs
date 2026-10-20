@@ -3,8 +3,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, ensure};
-use serde::{Serialize, de::DeserializeOwned};
+use anyhow::{ensure, Context};
+use serde::{de::DeserializeOwned, Serialize};
 use trading_infra::process_lock::ExclusiveSentinelLock;
 use trading_infra::storage::{atomic_json, managed_csv};
 

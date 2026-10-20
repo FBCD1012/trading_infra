@@ -29,4 +29,8 @@ esac
 [[ -x "$GATEWAY_BINARY" ]] || { printf 'gateway binary is missing: %s\n' "$GATEWAY_BINARY" >&2; exit 78; }
 
 export BINANCE_REST_GATEWAY_BIND="$GATEWAY_BIND"
-exec "$GATEWAY_BINARY"
+# A function-level `9>&-` in a caller may save the lease as FD 10. A shared
+# daemon must not inherit *any* coordinator descriptor, including such copies.
+command -v python3 >/dev/null || { printf 'gateway requires python3 for descriptor isolation\n' >&2; exit 78; }
+GATEWAY_BINARY="$(cd "$(dirname "$GATEWAY_BINARY")" && pwd -P)/$(basename "$GATEWAY_BINARY")"
+exec python3 "$ROOT_DIR/scripts/lib/exec_clean_fds.py" "$GATEWAY_BINARY"

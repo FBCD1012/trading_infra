@@ -4,7 +4,7 @@ use anyhow::Context;
 use chrono::{DateTime, Datelike, Utc};
 use trading_core::event_contract::{EventContractPayoff, EventOutcome};
 pub use trading_core::strategy_risk::{
-    StrategyOutcome, StrategyRiskMetrics, calculate_strategy_risk_metrics,
+    calculate_strategy_risk_metrics, StrategyOutcome, StrategyRiskMetrics,
 };
 
 #[derive(Debug, Clone, PartialEq)]

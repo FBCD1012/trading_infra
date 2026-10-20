@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     probability_metrics::{
-        BinaryForecastObservation, ProbabilityDiagnostics, ProbabilityMetricPolicy,
-        probability_diagnostics,
+        probability_diagnostics, BinaryForecastObservation, ProbabilityDiagnostics,
+        ProbabilityMetricPolicy,
     },
     ten_minute_m2::M2Phase,
 };

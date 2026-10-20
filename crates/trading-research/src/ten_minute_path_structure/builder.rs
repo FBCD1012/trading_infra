@@ -1,7 +1,7 @@
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use trading_core::{
-    path_risk_v2_features::{PathRiskV2TradeV1, build_path_risk_v2_observation_features},
-    path_structure::{PATH_STRUCTURE_SCHEMA_V1, PathStructureObservationV1, PathStructurePhaseV1},
+    path_risk_v2_features::{build_path_risk_v2_observation_features, PathRiskV2TradeV1},
+    path_structure::{PathStructureObservationV1, PathStructurePhaseV1, PATH_STRUCTURE_SCHEMA_V1},
 };
 
 #[derive(Debug, Clone)]
@@ -79,7 +79,11 @@ pub fn build_path_structure_observation(
                 .rev()
                 .take_while(|trade| trade.aggressive_buy == side)
                 .count() as i32;
-            if side { run } else { -run }
+            if side {
+                run
+            } else {
+                -run
+            }
         })
         .unwrap_or(0);
     let long = features

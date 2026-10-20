@@ -348,6 +348,7 @@ mod tests {
             exchange_event_time: Some(settlement_time),
             transaction_time: Some(settlement_time),
             local_received_at: settlement_time,
+            committed_frame: None,
         }];
         runtime.observe_snapshot(&settlement).unwrap();
         let markout_text = std::fs::read_to_string(&markouts).unwrap();

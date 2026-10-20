@@ -6,7 +6,7 @@ use std::{
     process::Command,
 };
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
@@ -315,9 +315,10 @@ mod tests {
     use trading_infra::storage::csv::escape_field;
 
     use super::{
-        PricingMarkoutRecord, TenMinutePricingReportConfig, bootstrap_mean_ci,
-        build_ten_minute_pricing_report, directional_result, format_ten_minute_pricing_report,
-        load_ten_minute_pricing_markouts, load_ten_minute_pricing_markouts_for_protocol,
+        bootstrap_mean_ci, build_ten_minute_pricing_report, directional_result,
+        format_ten_minute_pricing_report, load_ten_minute_pricing_markouts,
+        load_ten_minute_pricing_markouts_for_protocol, PricingMarkoutRecord,
+        TenMinutePricingReportConfig,
     };
 
     fn records(events: usize, samples_per_event: usize) -> Vec<PricingMarkoutRecord> {
@@ -484,11 +485,9 @@ mod tests {
         assert!(report.evaluation.expectancy_r.expect("path EV") > 0.0);
         assert!(report.evaluation.entry_expectancy_r.expect("entry EV") < 0.0);
         assert!(!report.promotion_ready);
-        assert!(
-            report
-                .promotion_blockers
-                .contains(&"oos_entry_expectancy_not_positive".to_string())
-        );
+        assert!(report
+            .promotion_blockers
+            .contains(&"oos_entry_expectancy_not_positive".to_string()));
     }
 
     #[test]
@@ -582,16 +581,12 @@ mod tests {
 
         assert!(report.evaluation.brier_score < 0.02);
         assert!(!report.promotion_ready);
-        assert!(
-            report
-                .promotion_blockers
-                .contains(&"evaluation_model_not_calibrated".to_string())
-        );
-        assert!(
-            report
-                .promotion_blockers
-                .contains(&"evaluation_model_not_shadow_actionable".to_string())
-        );
+        assert!(report
+            .promotion_blockers
+            .contains(&"evaluation_model_not_calibrated".to_string()));
+        assert!(report
+            .promotion_blockers
+            .contains(&"evaluation_model_not_shadow_actionable".to_string()));
     }
 
     #[test]

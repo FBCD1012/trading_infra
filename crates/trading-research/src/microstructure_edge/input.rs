@@ -11,8 +11,8 @@ use trading_core::event_contract::SETTLEMENT_HORIZON_SECS;
 use trading_infra::storage::csv::parse_line as split_csv_line;
 
 use super::{
-    BLOCK_BOOTSTRAP_MS, MarkoutSchema, MicrostructureMarkoutRecord, WindowCoverageManifest,
-    WindowedMarkoutLoad, parse_sample_time_ms,
+    parse_sample_time_ms, MarkoutSchema, MicrostructureMarkoutRecord, WindowCoverageManifest,
+    WindowedMarkoutLoad, BLOCK_BOOTSTRAP_MS,
 };
 
 pub fn load_microstructure_markouts_csv(

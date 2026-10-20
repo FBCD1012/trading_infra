@@ -5,9 +5,9 @@ use std::{
     path::PathBuf,
 };
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use chrono::{TimeZone, Utc};
-use flate2::{Compression, write::GzEncoder};
+use flate2::{write::GzEncoder, Compression};
 use serde::{Deserialize, Serialize};
 use trading_infra::{
     liquidity_wall_storage::available_space_bytes,
@@ -15,8 +15,8 @@ use trading_infra::{
 };
 
 use super::{
-    BtcOptionContractV1, BtcOptionLargeTradeWindowV1, BtcOptionQuoteV1, BtcOptionTradeV1,
-    LargeTradeClassV1, analysis::BtcOptionsPortraitV1,
+    analysis::BtcOptionsPortraitV1, BtcOptionContractV1, BtcOptionLargeTradeWindowV1,
+    BtcOptionQuoteV1, BtcOptionTradeV1, LargeTradeClassV1,
 };
 
 const RECORDER_STATE_SCHEMA_V1: &str = "btc_options_recorder_state.v1";

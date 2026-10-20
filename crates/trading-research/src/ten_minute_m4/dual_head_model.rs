@@ -1,11 +1,11 @@
 use std::collections::BTreeSet;
 
 use crate::{oos_kernel::serialized_sha256_prefixed, ten_minute_m2::M2Phase};
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use serde::{Deserialize, Serialize};
 use trading_core::probability_math::stable_sigmoid as sigmoid;
 
-use crate::numerics::{DenseLinearSolvePolicy, solve_dense_linear_system};
+use crate::numerics::{solve_dense_linear_system, DenseLinearSolvePolicy};
 
 use super::M4DualHeadDatasetRow;
 
@@ -96,10 +96,9 @@ pub fn fit_m4_dual_head_model(
         },
     )?;
     let m3 = fit_head(&m3_rows, &["distance_to_strike_bps"], config, |row| {
-        Ok(vec![
-            row.distance_to_strike_bps
-                .context("M3 dual-head row lacks distance")?,
-        ])
+        Ok(vec![row
+            .distance_to_strike_bps
+            .context("M3 dual-head row lacks distance")?])
     })?;
     let mut model = M4DualHeadProbabilityModel {
         schema_version: M4_DUAL_HEAD_MODEL_SCHEMA_VERSION.to_string(),
@@ -149,10 +148,9 @@ pub fn predict_m4_dual_head_probability(
         ),
         M2Phase::M3 => (
             &model.m3,
-            vec![
-                row.distance_to_strike_bps
-                    .context("M3 dual-head prediction lacks distance")?,
-            ],
+            vec![row
+                .distance_to_strike_bps
+                .context("M3 dual-head prediction lacks distance")?],
         ),
     };
     ensure!(

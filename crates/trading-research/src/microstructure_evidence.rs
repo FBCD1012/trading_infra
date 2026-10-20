@@ -31,7 +31,8 @@ pub struct EvidenceAssemblyInputV1<'a> {
     pub wall_rejection: Option<&'a str>,
     pub regime_source: SourceEvidenceInputV1,
     pub candle_feature_names: &'a [String],
-    pub candle_features: &'a [f64],
+    pub candle_features: Option<&'a [f64]>,
+    pub regime_rejection: Option<&'a str>,
 }
 
 struct FeatureMap<'a> {
@@ -324,6 +325,10 @@ pub fn assemble(input: EvidenceAssemblyInputV1<'_>) -> Result<MicrostructureEvid
         input.wall_process.is_some() != input.wall_rejection.is_some(),
         "EVIDENCE_WALL_AVAILABILITY"
     );
+    ensure!(
+        input.candle_features.is_some() != input.regime_rejection.is_some(),
+        "EVIDENCE_REGIME_AVAILABILITY"
+    );
     let timeline = FeatureMap::new(
         input.timeline_feature_names,
         input.timeline_features,
@@ -331,11 +336,6 @@ pub fn assemble(input: EvidenceAssemblyInputV1<'_>) -> Result<MicrostructureEvid
     )?;
     let trade_facts = trade_facts(&timeline)?;
     let response_facts = response_facts(&trade_facts)?;
-    let candle = FeatureMap::new(
-        input.candle_feature_names,
-        input.candle_features,
-        "EVIDENCE_CANDLE",
-    )?;
 
     let depth = match input.depth_features {
         Some(values) => {
@@ -363,6 +363,16 @@ pub fn assemble(input: EvidenceAssemblyInputV1<'_>) -> Result<MicrostructureEvid
             input.wall_rejection.context("EVIDENCE_WALL_REASON")?,
         ),
     };
+    let regime = match input.candle_features {
+        Some(values) => {
+            let candle = FeatureMap::new(input.candle_feature_names, values, "EVIDENCE_CANDLE")?;
+            available(&input.regime_source, regime_facts(&candle)?)
+        }
+        None => unavailable(
+            &input.regime_source,
+            input.regime_rejection.context("EVIDENCE_REGIME_REASON")?,
+        ),
+    };
 
     let mut snapshot = MicrostructureEvidenceV1 {
         protocol: PROTOCOL.into(),
@@ -373,7 +383,7 @@ pub fn assemble(input: EvidenceAssemblyInputV1<'_>) -> Result<MicrostructureEvid
         response: available(&input.trade_source, response_facts),
         depth,
         wall,
-        regime: available(&input.regime_source, regime_facts(&candle)?),
+        regime,
     };
     snapshot.seal_identity()?;
     snapshot.validate()?;

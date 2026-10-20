@@ -207,6 +207,7 @@ fn process(source_run_id: &str) -> ProcessFeatures {
     }
     ProcessFeatures {
         source_run_id: source_run_id.into(),
+        quality_epoch: Some(7),
         side_available: [true, true],
         episodes: vec![],
         exclusions: BTreeMap::new(),
@@ -262,7 +263,8 @@ impl Fixture {
             wall_rejection: None,
             regime_source: source("kline-run-1", "market-run-1", 7),
             candle_feature_names: &self.candle_names,
-            candle_features: &self.candle_values,
+            candle_features: Some(&self.candle_values),
+            regime_rejection: None,
         }
     }
 }
@@ -334,4 +336,56 @@ fn fixed_and_rolling_targets_share_target_neutral_evidence_identity() {
     let fixed = assemble(fixture.input()).unwrap();
     let rolling = assemble(fixture.input()).unwrap();
     assert_eq!(fixed.identity_sha256, rolling.identity_sha256);
+}
+
+#[test]
+fn insufficient_twenty_minute_history_is_typed_unavailable() {
+    let fixture = Fixture::new();
+    let mut input = fixture.input();
+    input.candle_features = None;
+    input.regime_rejection = Some("INSUFFICIENT_20M_HISTORY");
+    let snapshot = assemble(input).unwrap();
+
+    assert!(snapshot.regime.facts.is_none());
+    assert_eq!(
+        snapshot.regime.availability,
+        ComponentAvailabilityV1::Unavailable {
+            reason: "INSUFFICIENT_20M_HISTORY".into()
+        }
+    );
+    assert!(snapshot.trade.facts.is_some());
+}
+
+#[test]
+fn regime_features_and_rejection_are_mutually_exclusive() {
+    let fixture = Fixture::new();
+    let mut both = fixture.input();
+    both.regime_rejection = Some("SHOULD_NOT_COEXIST");
+    assert!(
+        assemble(both)
+            .unwrap_err()
+            .to_string()
+            .contains("EVIDENCE_REGIME_AVAILABILITY")
+    );
+
+    let mut neither = fixture.input();
+    neither.candle_features = None;
+    assert!(
+        assemble(neither)
+            .unwrap_err()
+            .to_string()
+            .contains("EVIDENCE_REGIME_AVAILABILITY")
+    );
+}
+
+#[test]
+fn unavailable_regime_never_contains_zero_facts() {
+    let fixture = Fixture::new();
+    let mut input = fixture.input();
+    input.candle_features = None;
+    input.regime_rejection = Some("INSUFFICIENT_20M_HISTORY");
+    let snapshot = assemble(input).unwrap();
+
+    let encoded = serde_json::to_value(snapshot).unwrap();
+    assert!(encoded["regime"]["facts"].is_null());
 }

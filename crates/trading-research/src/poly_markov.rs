@@ -5,8 +5,8 @@ use trading_core::stable_hash::fnv1a64_hex;
 
 use trading_core::{
     poly_markov::{
-        DistanceState, FrozenPolyMarkovModelV1, FrozenTransitionTable, MarkovLeg,
-        POLY_MARKOV_SCHEMA_VERSION, distance_state, probability_bucket, probability_prior_mass,
+        distance_state, probability_bucket, probability_prior_mass, DistanceState,
+        FrozenPolyMarkovModelV1, FrozenTransitionTable, MarkovLeg, POLY_MARKOV_SCHEMA_VERSION,
     },
     poly_two_leg_time::SamplePhase,
 };

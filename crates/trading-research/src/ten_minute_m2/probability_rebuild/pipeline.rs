@@ -5,7 +5,7 @@ use std::{
     path::Path,
 };
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
@@ -13,18 +13,18 @@ use crate::oos_kernel::sha256_hex;
 use crate::ten_minute_m2::dataset::{csv_field, csv_indexes, parse_bool, split_csv_line};
 use crate::ten_minute_m2::training::{fit_candidate_model, predict_rows, select_l2};
 use crate::ten_minute_m2::{
-    FrozenM2ProbabilityModel, M2Candidate, M2DatasetRow, M2Phase, M2ProbabilityMetrics,
-    M2TrainingConfig, ReconstructedPretrainingInput, load_m2_model, m2_probability_metrics,
-    predict_m2_probability,
+    load_m2_model, m2_probability_metrics, predict_m2_probability, FrozenM2ProbabilityModel,
+    M2Candidate, M2DatasetRow, M2Phase, M2ProbabilityMetrics, M2TrainingConfig,
+    ReconstructedPretrainingInput,
 };
 
 use super::validation::score_probability_rows;
 use super::{
-    PROBABILITY_REBUILD_REPORT_SCHEMA_VERSION, ProbabilityRebuildGateEvidence,
-    ProbabilityRebuildGateThresholds, ProbabilityRebuildRunReportV1,
-    ProbabilityRebuildValidationConfig, ProbabilityRebuildValidationOutput,
-    RebuiltProbabilityArtifactV1, evaluate_probability_rebuild_gates,
-    validate_rebuilt_phase_probability,
+    evaluate_probability_rebuild_gates, validate_rebuilt_phase_probability,
+    ProbabilityRebuildGateEvidence, ProbabilityRebuildGateThresholds,
+    ProbabilityRebuildRunReportV1, ProbabilityRebuildValidationConfig,
+    ProbabilityRebuildValidationOutput, RebuiltProbabilityArtifactV1,
+    PROBABILITY_REBUILD_REPORT_SCHEMA_VERSION,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

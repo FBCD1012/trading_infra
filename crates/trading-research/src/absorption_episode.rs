@@ -468,7 +468,7 @@ pub fn select_causal_wall(
 
 #[cfg(test)]
 mod tests {
-    use super::{AggressivePressureSide, ImpactedDepthFactsV1, PriceSide, project_impacted_side};
+    use super::{project_impacted_side, AggressivePressureSide, ImpactedDepthFactsV1, PriceSide};
     use trading_infra::depth_compact_contract::DepthCompactSecondV1;
 
     fn second() -> DepthCompactSecondV1 {

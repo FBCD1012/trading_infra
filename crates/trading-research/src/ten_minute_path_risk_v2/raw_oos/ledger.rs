@@ -3,7 +3,7 @@ use anyhow::ensure;
 use std::{collections::BTreeMap, fs, path::Path};
 use trading_infra::storage::{
     csv::{escape_field, parse_line},
-    managed_csv::{AppendDurability, append_preformatted_rows},
+    managed_csv::{append_preformatted_rows, AppendDurability},
 };
 
 fn fields(event: &PathRiskV2FutureOosEventV2) -> anyhow::Result<Vec<String>> {

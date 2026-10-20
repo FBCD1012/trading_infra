@@ -116,6 +116,9 @@ Use temporary fixture files, never canonical logs. Test:
 - exact first trade at/after `entry_event_time+600s` is selected as target;
 - a 2,001ms-late entry/target is rejected;
 - every feature `as_of_ms <= planned_decision_ms`;
+- causal microstructure horizons are exactly 5/15/30/60/120/180 seconds;
+- the six most recent closed one-minute candles and five-/ten-/twenty-minute state summaries are present;
+- fewer than twenty continuous pre-decision minutes, or any missing closed one-minute bucket, rejects the row;
 - target/path events never enter the feature vector;
 - duplicate window or trade identity is rejected;
 - missing depth produces `depth=None` plus a reason, not zero-filled features;

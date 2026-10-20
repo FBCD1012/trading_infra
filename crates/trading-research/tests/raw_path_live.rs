@@ -48,9 +48,11 @@ fn facts(second: i64, connected: i64) -> PathStructureLiquidityFacts {
             price: 100. + second as f64 / 10000.,
             quantity: 1.,
             aggressive_buy: second % 2 == 0,
+            committed_frame: None,
         }],
         execution_grade: false,
         agg_trade_transport: Some(AggTradeTransportV1 {
+            ingestion: None,
             schema_version: "agg_trade_transport.v1".into(),
             observed_at_ms: ts + 1000,
             connected: true,

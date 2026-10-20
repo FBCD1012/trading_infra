@@ -631,10 +631,8 @@ mod tests {
         assert!(!quality.full_grade());
         assert!(!quality.feeds.depth);
         assert_eq!(quality.rest_cooldown_until_ms, Some(90_000));
-        assert!(
-            quality
-                .effective_blockers()
-                .contains(&"DEPTH_UNAVAILABLE".into())
-        );
+        assert!(quality
+            .effective_blockers()
+            .contains(&"DEPTH_UNAVAILABLE".into()));
     }
 }

@@ -239,6 +239,7 @@ mod tests {
             transaction_time: None,
             local_received_at: DateTime::<Utc>::from_timestamp_millis(ts_ms)
                 .expect("valid timestamp"),
+            committed_frame: None,
         }
     }
 

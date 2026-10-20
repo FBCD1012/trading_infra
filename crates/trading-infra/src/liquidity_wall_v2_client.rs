@@ -10,6 +10,13 @@ pub struct LiquidityWallV2Client {
     client: Client,
 }
 
+/// Transport provenance is distinct from the wall engine's body `run_id`.
+#[derive(Debug, Clone)]
+pub struct SourcedWallSnapshot {
+    pub snapshot: LiquidityApiSnapshotV2,
+    pub source_run_id: Option<String>,
+}
+
 impl LiquidityWallV2Client {
     pub fn new(endpoint: impl Into<String>, timeout: Duration) -> anyhow::Result<Self> {
         let endpoint = endpoint.into();
@@ -23,6 +30,10 @@ impl LiquidityWallV2Client {
     }
 
     pub fn fetch_snapshot(&self) -> anyhow::Result<LiquidityApiSnapshotV2> {
+        Ok(self.fetch_snapshot_with_source()?.snapshot)
+    }
+
+    pub fn fetch_snapshot_with_source(&self) -> anyhow::Result<SourcedWallSnapshot> {
         let response =
             self.client.get(&self.endpoint).send().with_context(|| {
                 format!("failed to fetch wall V2 snapshot from {}", self.endpoint)
@@ -32,9 +43,19 @@ impl LiquidityWallV2Client {
             "wall V2 snapshot returned HTTP {}",
             response.status()
         );
-        response
+        let source_run_id = response
+            .headers()
+            .get("x-trading-source-run-id")
+            .and_then(|v| v.to_str().ok())
+            .filter(|s| !s.trim().is_empty() && s.len() <= 128)
+            .map(str::to_owned);
+        let snapshot = response
             .json()
-            .context("failed to decode wall V2 snapshot response")
+            .context("failed to decode wall V2 snapshot response")?;
+        Ok(SourcedWallSnapshot {
+            snapshot,
+            source_run_id,
+        })
     }
 }
 
@@ -49,6 +70,39 @@ mod tests {
 
     use chrono::{TimeZone, Utc};
     use trading_core::liquidity_wall_v2::LiquidityApiSnapshotV2;
+
+    #[test]
+    fn sourced_snapshot_keeps_http_producer_separate_from_wall_and_missing_unknown() {
+        for header in ["producer-run", "", "   "] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let expected = snapshot();
+            let body = serde_json::to_string(&expected).unwrap();
+            let server = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0_u8; 1024];
+                let _ = stream.read(&mut request).unwrap();
+                let identity = if header.is_empty() {
+                    String::new()
+                } else {
+                    format!("x-trading-source-run-id: {header}\r\n")
+                };
+                write!(stream, "HTTP/1.1 200 OK\r\n{identity}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            });
+            let client = super::LiquidityWallV2Client::new(
+                format!("http://{address}/v2/liquidity/snapshot"),
+                Duration::from_secs(1),
+            )
+            .unwrap();
+            let received = client.fetch_snapshot_with_source().unwrap();
+            assert_eq!(received.snapshot, expected);
+            assert_eq!(
+                received.source_run_id.as_deref(),
+                (!header.trim().is_empty()).then_some(header)
+            );
+            server.join().unwrap();
+        }
+    }
 
     #[test]
     fn fetches_v2_snapshot_from_configured_endpoint() {
@@ -84,6 +138,10 @@ mod tests {
 
     fn snapshot() -> LiquidityApiSnapshotV2 {
         LiquidityApiSnapshotV2 {
+            trade_input: None,
+            aggregate_depth: None,
+            adaptive_depth: None,
+            near_book: None,
             schema_version: "liquidity_api_snapshot.v2".into(),
             generated_at: Utc.timestamp_millis_opt(1_000).single().unwrap(),
             symbol: "BTCUSDT".into(),

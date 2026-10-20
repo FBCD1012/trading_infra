@@ -29,6 +29,7 @@ fn sample_vacuum(at: chrono::DateTime<Utc>) -> LiquidityVacuumRegionV1 {
 
 fn sample_wall() -> WallObservationV2 {
     WallObservationV2 {
+        book_presence: None,
         wall_id: "bid:65000.0:7".into(),
         observed_at: Utc.timestamp_millis_opt(1_787_700_000_000).unwrap(),
         side: LiquiditySide::Below,
@@ -121,6 +122,10 @@ fn topology_and_lifecycle_api_contracts_round_trip() {
         observation: sample_wall(),
     };
     let snapshot = LiquidityApiSnapshotV2 {
+        trade_input: None,
+        aggregate_depth: None,
+        adaptive_depth: None,
+        near_book: None,
         schema_version: "liquidity_snapshot.v2".into(),
         generated_at: at,
         symbol: "BTCUSDT".into(),
@@ -256,6 +261,10 @@ fn snapshot_side_queries_keep_unresolved_and_unavailable_neutral() {
     spoof.side = LiquiditySide::Above;
     spoof.interpretation = WallInterpretationV2::SuspectedSpoof;
     let snapshot = LiquidityApiSnapshotV2 {
+        trade_input: None,
+        aggregate_depth: None,
+        adaptive_depth: None,
+        near_book: None,
         schema_version: "liquidity_api_snapshot.v2".into(),
         generated_at: at,
         symbol: "BTCUSDT".into(),

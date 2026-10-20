@@ -318,6 +318,7 @@ fn agg_trade(ts_ms: i64, price: f64) -> crate::liquidity::service::contracts::Ag
         exchange_event_time: Some(ts),
         transaction_time: Some(ts),
         local_received_at: ts,
+        committed_frame: None,
     }
 }
 

@@ -579,6 +579,7 @@ mod tests {
 
     fn wall(interpretation: WallInterpretationV2) -> WallObservationV2 {
         WallObservationV2 {
+            book_presence: None,
             wall_id: "bid:100:1".into(),
             observed_at: Utc.timestamp_millis_opt(1_000).unwrap(),
             side: LiquiditySide::Below,
@@ -628,6 +629,10 @@ mod tests {
 
     fn snapshot(wall: WallObservationV2) -> LiquidityApiSnapshotV2 {
         LiquidityApiSnapshotV2 {
+            trade_input: None,
+            aggregate_depth: None,
+            adaptive_depth: None,
+            near_book: None,
             schema_version: "liquidity_api_snapshot.v2".into(),
             generated_at: Utc.timestamp_millis_opt(1_000).unwrap(),
             symbol: "BTCUSDT".into(),

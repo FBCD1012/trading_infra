@@ -78,6 +78,9 @@ struct Args {
     interval_ms: u64,
     #[arg(long)]
     supervisor_status_path: Option<PathBuf>,
+    /// Display-only trade/continuous report or cumulative generation registry.
+    #[arg(long)]
+    continuous_collection_report: Option<PathBuf>,
     #[arg(long)]
     validate_only: bool,
 }
@@ -775,6 +778,7 @@ fn build_progress_snapshot(
         .saturating_sub(wall_settlements)
         .saturating_sub(wall_quarantined);
     Ok(ProgressSnapshot {
+        collection: None,
         status: status.into(),
         observations: observations.len(),
         settlements: settled_ids.len(),
@@ -1134,6 +1138,32 @@ fn main() -> Result<()> {
                     source_unavailable_emitted = true;
                 }
                 tracing::warn!(event_code="analysis.evaluate.rejected", error_chain=%format!("{error:#}"), "shock OOS source unavailable");
+                // Display independent collectors even while this chain is gated.
+                // This never admits an observation or invents a settlement.
+                if let Some(path) = args.continuous_collection_report.as_deref() {
+                    let age = trades
+                        .values()
+                        .map(|t| now.saturating_sub(t.ts.timestamp_millis()).max(0))
+                        .min();
+                    let mut progress = build_progress_snapshot(
+                        "SOURCE_UNAVAILABLE",
+                        &observations,
+                        &settled_ids,
+                        &rejection_rows,
+                        market_spinner_index,
+                        Some(age.unwrap_or(0)),
+                        supervisor_progress,
+                        failed_retest_runtime.as_ref(),
+                    )?;
+                    progress.collection =
+                        Some(trading_research::collection_progress::CollectionProgress::read(path));
+                    emit_progress_snapshot(
+                        progress,
+                        interactive,
+                        &mut progress_line_open,
+                        &mut last_progress,
+                    )?;
+                }
                 thread::sleep(Duration::from_millis(args.interval_ms));
                 continue;
             }
@@ -1362,7 +1392,7 @@ fn main() -> Result<()> {
         } else {
             "COLLECTING"
         };
-        let progress = build_progress_snapshot(
+        let mut progress = build_progress_snapshot(
             status,
             &observations,
             &settled_ids,
@@ -1372,6 +1402,10 @@ fn main() -> Result<()> {
             supervisor_progress,
             failed_retest_runtime.as_ref(),
         )?;
+        progress.collection = args
+            .continuous_collection_report
+            .as_deref()
+            .map(|path| trading_research::collection_progress::CollectionProgress::read(path));
         let status_changed = last_progress
             .as_ref()
             .is_none_or(|previous| previous.status != progress.status);

@@ -1,9 +1,9 @@
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    PathRiskDatasetRow, PathRiskFeatureRecipe, PathRiskPhase, PathRiskVariantKind,
-    transform_path_risk_features,
+    transform_path_risk_features, PathRiskDatasetRow, PathRiskFeatureRecipe, PathRiskPhase,
+    PathRiskVariantKind,
 };
 
 const DYNAMIC_LIQUIDITY_FEATURES: [&str; 2] = ["max_churn_score", "max_vacuum_score"];

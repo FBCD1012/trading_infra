@@ -2,13 +2,13 @@ use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    OptionTypeV1,
     analysis::{
-        BtcOptionsPortraitV1, NearSpotExpiryChainV1, NearSpotStrikeRowV1,
-        OptionsStructureConclusionV1, StrikeLiquidityNodeV1, derive_current_options_structure,
+        derive_current_options_structure, BtcOptionsPortraitV1, NearSpotExpiryChainV1,
+        NearSpotStrikeRowV1, OptionsStructureConclusionV1, StrikeLiquidityNodeV1,
     },
     large_trades::{BtcOptionLargeTradeWindowV1, BtcOptionTradeV1, LargeTradeClassV1},
     ten_minute::derive_ten_minute_options_structure,
+    OptionTypeV1,
 };
 
 const TELEGRAM_TEXT_LIMIT: usize = 4_000;

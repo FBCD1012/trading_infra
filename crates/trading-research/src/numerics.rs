@@ -1,4 +1,4 @@
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DenseLinearSolvePolicy<'a> {

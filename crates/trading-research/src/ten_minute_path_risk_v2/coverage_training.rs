@@ -1,13 +1,13 @@
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    PathCalibrationObservationV1, PathQuantileCoverageMetricsV1, PathQuantileObservationV1,
-    PathRiskV2CoverageCalibrationV1, PathRiskV2Dataset, PathRiskV2Phase, PathRiskV2Row,
-    PathRiskV2WindowSplit, PathSideV1, PhaseVolatilityRegimeBoundariesV1, V2PhaseVolatilityModel,
-    V2VolatilityTrainingConfig, VolatilityRegimeV1, audit_path_quantile_coverage,
-    calibrate_path_quantiles, classify_phase_regime, fit_path_risk_v2_coverage_calibration,
-    fit_phase_regime_boundaries, predict_remaining_volatility_bps,
+    audit_path_quantile_coverage, calibrate_path_quantiles, classify_phase_regime,
+    fit_path_risk_v2_coverage_calibration, fit_phase_regime_boundaries,
+    predict_remaining_volatility_bps, PathCalibrationObservationV1, PathQuantileCoverageMetricsV1,
+    PathQuantileObservationV1, PathRiskV2CoverageCalibrationV1, PathRiskV2Dataset, PathRiskV2Phase,
+    PathRiskV2Row, PathRiskV2WindowSplit, PathSideV1, PhaseVolatilityRegimeBoundariesV1,
+    V2PhaseVolatilityModel, V2VolatilityTrainingConfig, VolatilityRegimeV1,
 };
 
 const QUANTILES: [f64; 3] = [0.5, 0.8, 0.95];
@@ -345,7 +345,7 @@ fn predict_v1_row(
     phase: PathRiskV2Phase,
     row: &PathRiskV2Row,
 ) -> anyhow::Result<([f64; 3], [f64; 3])> {
-    use crate::ten_minute_path_risk::{PathRiskPhase, predict_path_distribution};
+    use crate::ten_minute_path_risk::{predict_path_distribution, PathRiskPhase};
     let old_phase = if phase == PathRiskV2Phase::M2 {
         PathRiskPhase::Seconds120
     } else {

@@ -8,10 +8,10 @@ use trading_core::event_contract::{
 };
 
 use crate::ten_minute_candidates::{
-    calibration::{MarketSession, market_session},
+    calibration::{market_session, MarketSession},
     features::{
-        CandidateFeature, CandidateObservation, CandidatePredicate, FeatureValue,
-        FrozenFeatureBins, NumericBucket, predicates_for_observation, stable_hash,
+        predicates_for_observation, stable_hash, CandidateFeature, CandidateObservation,
+        CandidatePredicate, FeatureValue, FrozenFeatureBins, NumericBucket,
     },
 };
 
@@ -703,8 +703,8 @@ mod tests {
             CandidateFeature, CandidateObservation, FeatureValue, FrozenFeatureBins, NumericTertile,
         },
         mining::{
-            CandidateDirection, CandidateWindowConfig, benjamini_yekutieli,
-            build_candidate_window_metrics,
+            benjamini_yekutieli, build_candidate_window_metrics, CandidateDirection,
+            CandidateWindowConfig,
         },
     };
 
@@ -800,11 +800,9 @@ mod tests {
         )
         .expect("metrics");
 
-        assert!(
-            metrics
-                .iter()
-                .all(|metric| metric.signature.predicates.len() <= 2)
-        );
+        assert!(metrics
+            .iter()
+            .all(|metric| metric.signature.predicates.len() <= 2));
         let low_up = metrics
             .iter()
             .find(|metric| {

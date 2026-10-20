@@ -5,12 +5,12 @@ use std::{
     path::Path,
 };
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use trading_core::crowd_entry_joint_path::{
-    JOINT_FRAME_SCHEMA_VERSION, JointDepthBehaviorStateV1, JointMarketFrameV1,
+    JointDepthBehaviorStateV1, JointMarketFrameV1, JOINT_FRAME_SCHEMA_VERSION,
 };
 
 const TARGET_HORIZON_SECS: u64 = 600;

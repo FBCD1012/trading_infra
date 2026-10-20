@@ -7,7 +7,7 @@ use trading_infra::storage::{
 };
 
 use super::{
-    JointShadowIdentityV1, JointShadowReportV1, JointShadowStateV1, validate_joint_shadow_state,
+    validate_joint_shadow_state, JointShadowIdentityV1, JointShadowReportV1, JointShadowStateV1,
 };
 
 pub const JOINT_SHADOW_STATE_FILE: &str = "joint_shadow_state_v1.json";

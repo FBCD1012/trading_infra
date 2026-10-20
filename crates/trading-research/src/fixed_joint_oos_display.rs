@@ -9,7 +9,7 @@ pub fn evaluation_card(
     report: &serde_json::Value,
     expected_model_sha256: &str,
 ) -> anyhow::Result<String> {
-    use anyhow::{Context, ensure};
+    use anyhow::{ensure, Context};
     ensure!(
         report["schema_version"].as_str() == Some(crate::fixed_joint_oos::PROTOCOL)
             && report["model_sha256"].as_str() == Some(expected_model_sha256)
@@ -65,9 +65,67 @@ fn timestamp(ms: i64) -> String {
     )
 }
 
+/// Transient status stays on one physical terminal row, even on narrow terminals.
+/// Restore autowrap immediately so later prediction/settlement panels wrap normally.
+pub fn live_line(line: &str) -> String {
+    format!(
+        "\r\x1b[2K\x1b[?7l{}\x1b[?7h",
+        line.replace(['\r', '\n'], " ")
+    )
+}
+
+pub fn status_notice(
+    interactive: bool,
+    status: &str,
+    last_ms: Option<i64>,
+    now: i64,
+) -> Option<String> {
+    if interactive || last_ms.is_some_and(|last| now.saturating_sub(last) < 30_000) {
+        None
+    } else {
+        Some(status_line(status))
+    }
+}
+pub fn waiting_line(p: &serde_json::Value, now: i64) -> String {
+    let active = p["prediction_due_ms"].as_i64();
+    let due = active.or_else(|| p["next_attempt_ms"].as_i64());
+    let remaining = due.map(|d| (d.saturating_sub(now).max(0) + 999) / 1000);
+    let clock = remaining
+        .map(|s| format!("{:02}:{:02}", s / 60, s % 60))
+        .unwrap_or_else(|| "--".into());
+    let reason = match p["last_rejection"].as_str() {
+        None | Some("T0_LATE_OR_NOT_PROSPECTIVE") => String::new(),
+        Some(reason) => format!("｜最近异常 {reason}"),
+    };
+    format!(
+        "[运行] 输入{}｜{} {}｜剩余{}｜路径点 {}/181{}",
+        match p["input_healthy"].as_bool() {
+            Some(true) => "合格",
+            Some(false) => "不合格",
+            None => "未知",
+        },
+        if active.is_some() {
+            "计划判定"
+        } else {
+            "下一窗口尝试"
+        },
+        due.map(timestamp).unwrap_or_else(|| "--".into()),
+        clock,
+        p["points"].as_u64().unwrap_or(0),
+        format!(
+            "{}{}",
+            p["last_trade_age_ms"]
+                .as_i64()
+                .map(|ms| format!("｜上笔成交 {:.1}s", ms as f64 / 1000.))
+                .unwrap_or_default(),
+            reason
+        )
+    )
+}
+
 // A presentation label for the larger side of the existing frozen probability,
 // not a second forecast, confidence threshold, admission rule or trading signal.
-fn direction(probability: f64) -> &'static str {
+pub(crate) fn direction(probability: f64) -> &'static str {
     if !probability.is_finite() || !(0.0..=1.0).contains(&probability) {
         "不可用"
     } else if probability > 0.5 {
@@ -147,7 +205,7 @@ pub fn status_line(status: &str) -> String {
         }
         "WARMING_UP" => "[等待] 分钟线/成交缓存就绪｜预测不可用".into(),
         "RESEARCH_INPUT_HEALTHY_WAITING_NEXT_WINDOW" => {
-            "[等待] 成交流输入已恢复｜已拒绝窗口不补预测，等待下个完整窗口".into()
+            "[等待] 成交流输入合格｜等待下一完整窗口".into()
         }
         "COLLECTING" => "[采集] 当前窗口｜等待第三分钟联合预测".into(),
         "PREDICTED" => "[预测] 联合概率已冻结｜等待窗口终点结算".into(),
@@ -194,6 +252,37 @@ pub fn pending_prediction<'a>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn transient_output_never_scrolls_or_emits_status_transitions() {
+        assert_eq!(
+            status_notice(true, "DEGRADED:SECOND_TRADE_STALE", None, 0),
+            None
+        );
+        assert_eq!(status_notice(false, "COLLECTING", Some(1000), 2000), None);
+        assert!(status_notice(false, "COLLECTING", Some(1000), 31000).is_some());
+        let line = live_line("运行｜输入合格");
+        assert!(line.starts_with("\r\x1b[2K\x1b[?7l"));
+        assert!(line.ends_with("\x1b[?7h"));
+        assert!(!line.contains('\n'));
+    }
+    #[test]
+    fn startup_skip_is_not_presented_as_rejection() {
+        let p = serde_json::json!({"input_healthy":true,"next_attempt_ms":1801000,"points":0,"last_rejection":"T0_LATE_OR_NOT_PROSPECTIVE"});
+        let line = super::waiting_line(&p, 1741000);
+        assert!(!line.contains("拒绝"));
+        assert!(!line.contains("T0_LATE"));
+        assert!(line.contains("01:00"));
+        assert!(!super::status_line("RESEARCH_INPUT_HEALTHY_WAITING_NEXT_WINDOW").contains("拒绝"));
+    }
+    #[test]
+    fn waiting_progress_is_visible_without_a_prediction() {
+        let p = serde_json::json!({"status":"RESEARCH_INPUT_HEALTHY_WAITING_NEXT_WINDOW","input_healthy":true,"next_attempt_ms":1801000,"prediction_due_ms":null,"points":0,"last_rejection":"SECOND_TRADE_STALE"});
+        let line = super::waiting_line(&p, 1741000);
+        assert!(line.contains("01:00"));
+        assert!(line.contains("SECOND_TRADE_STALE"));
+        assert!(line.contains("下一窗口"));
+        assert!(!line.contains('\n'));
+    }
     use super::*;
     fn prediction(probability: f64) -> Prediction {
         Prediction {
@@ -217,7 +306,9 @@ mod tests {
             p2: 0.581,
             p3: 0.603,
             path_features: vec![],
-            no_path_probability: 0.6,
+            no_path_probability: Some(0.6),
+            dynamic_inputs: None,
+            dynamic_input_rejection: None,
             interactive_probability: probability,
             calibrated: false,
             actionable: false,
@@ -270,10 +361,8 @@ mod tests {
             status_line("COLLECTING"),
             "[采集] 当前窗口｜等待第三分钟联合预测"
         );
-        assert!(
-            status_line("DEGRADED:AGGTRADE_SEQUENCE_GAP_OR_CAPACITY")
-                .contains("AGGTRADE_SEQUENCE_GAP_OR_CAPACITY")
-        );
+        assert!(status_line("DEGRADED:AGGTRADE_SEQUENCE_GAP_OR_CAPACITY")
+            .contains("AGGTRADE_SEQUENCE_GAP_OR_CAPACITY"));
     }
     #[test]
     fn countdown_waits_for_actual_settlement_and_preserves_health_blocker() {
@@ -298,9 +387,7 @@ mod tests {
         let text = settlement_line(&s, Some(&p));
         assert!(text.contains("实际：不可用") && text.contains("SETTLEMENT_LATE"));
         assert!(!text.contains("结果：未命中"));
-        assert!(
-            settlement_line(&settlement(), Some(&prediction(0.5))).contains("结果：无方向倾向")
-        );
+        assert!(settlement_line(&settlement(), Some(&prediction(0.5))).contains("结果：无方向倾向"));
     }
     #[test]
     fn recovered_pending_prediction_is_hidden_only_after_matching_settlement() {

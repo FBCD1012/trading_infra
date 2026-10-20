@@ -1,9 +1,9 @@
 use std::path::Path;
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use trading_infra::storage::atomic_json;
 
-use super::{PathRiskTrainingOutput, validate_path_risk_model};
+use super::{validate_path_risk_model, PathRiskTrainingOutput};
 
 pub fn persist_path_risk_artifact_atomic(
     path: &Path,

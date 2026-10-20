@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use chrono::{Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use trading_core::bootstrap::contiguous_block_mean_ci_xorshift;
@@ -14,12 +14,12 @@ use crate::{
     oos_lifecycle::OosRuntimeLayout,
 };
 use trading_infra::settlement_csv::CsvDeliveryIndex;
-use trading_infra::storage::managed_csv::{AppendDurability, append_preformatted_rows};
+use trading_infra::storage::managed_csv::{append_preformatted_rows, AppendDurability};
 
 use super::{
-    FrozenM2ProbabilityModel, M2_DATASET_SCHEMA_VERSION, M2Candidate, M2Dataset, M2DatasetConfig,
-    M2DatasetRow, M2Phase, M2ProbabilityMetrics, build_m2_dataset, load_m2_model,
-    m2_probability_metrics, persist_m2_model_atomic, predict_m2_probability, validate_m2_model,
+    build_m2_dataset, load_m2_model, m2_probability_metrics, persist_m2_model_atomic,
+    predict_m2_probability, validate_m2_model, FrozenM2ProbabilityModel, M2Candidate, M2Dataset,
+    M2DatasetConfig, M2DatasetRow, M2Phase, M2ProbabilityMetrics, M2_DATASET_SCHEMA_VERSION,
 };
 
 mod report;

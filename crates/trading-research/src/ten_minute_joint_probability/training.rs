@@ -1,23 +1,23 @@
 use std::collections::BTreeMap;
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use serde::{Deserialize, Serialize};
 use trading_core::{
-    logistic_training::{LogisticTrainingConfig, fit_weighted_logistic},
+    logistic_training::{fit_weighted_logistic, LogisticTrainingConfig},
     probability_math::sigmoid_clamped_35 as sigmoid,
 };
 
 use crate::{
-    ten_minute_m2::{M2Candidate, M2DatasetRow, M2Phase, freeze_m2_model, predict_m2_probability},
+    ten_minute_m2::{freeze_m2_model, predict_m2_probability, M2Candidate, M2DatasetRow, M2Phase},
     ten_minute_path_risk_v2::{
-        PathRiskV2Dataset, PathRiskV2Phase, PathRiskV2Row, V2VolatilityTrainingConfig,
-        VolatilityRegimeV1, predict_path_risk_v2_row, train_v2_volatility_head,
+        predict_path_risk_v2_row, train_v2_volatility_head, PathRiskV2Dataset, PathRiskV2Phase,
+        PathRiskV2Row, V2VolatilityTrainingConfig, VolatilityRegimeV1,
     },
 };
 
 use super::{
-    JOINT_PROBABILITY_SCHEMA_V1, JointProbabilityArtifactV1, JointProbabilityRowV1,
-    JointProbabilitySourceTierV1,
+    JointProbabilityArtifactV1, JointProbabilityRowV1, JointProbabilitySourceTierV1,
+    JOINT_PROBABILITY_SCHEMA_V1,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -681,7 +681,11 @@ fn probability_metrics_labels(labels: &[bool], probabilities: &[f64]) -> JointPr
             .zip(probabilities)
             .map(|(y, p)| {
                 let p = p.clamp(1e-6, 1.0 - 1e-6);
-                if *y { -p.ln() } else { -(1.0 - p).ln() }
+                if *y {
+                    -p.ln()
+                } else {
+                    -(1.0 - p).ln()
+                }
             })
             .sum::<f64>()
             / n,

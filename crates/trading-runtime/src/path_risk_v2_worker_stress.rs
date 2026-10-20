@@ -149,6 +149,7 @@ fn offline_stress_real_recorder_sustained_and_drain() {
                 exchange_event_time: Some(ts),
                 transaction_time: Some(ts),
                 local_received_at: ts,
+                committed_frame: None,
             };
             let cpu_before = thread_cpu_ns();
             let at = Instant::now();

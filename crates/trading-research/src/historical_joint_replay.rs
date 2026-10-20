@@ -2,24 +2,24 @@
 use crate::{
     fixed_joint_oos::FrozenJoint,
     historical_walkforward::RawWindow,
-    raw_joint_model::{Evidence, Window, probability_metrics, sha},
+    raw_joint_model::{probability_metrics, sha, Evidence, Window},
     raw_path_model::PhaseRow,
     vision_m0_replay::pre_t0_volatility,
 };
-use anyhow::{Context, Result, ensure};
-use serde_json::{Value, json};
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
 use std::{collections::BTreeMap, fs::File, io::Write, path::Path};
 use trading_core::historical_market::HistoricalAggTrade;
 use trading_core::{
     path_structure_raw_v2::{
-        PATH_STRUCTURE_RAW_COLLECTOR_PROTOCOL_V3, PATH_STRUCTURE_RAW_SCHEMA_V2,
         PathStructureRawObservationV2 as Observation, PathStructureRawTrajectoryPointV2 as Point,
+        PATH_STRUCTURE_RAW_COLLECTOR_PROTOCOL_V3, PATH_STRUCTURE_RAW_SCHEMA_V2,
     },
-    raw_joint_probability::{LogisticModel, fusion_features, logit},
+    raw_joint_probability::{fusion_features, logit, LogisticModel},
     raw_path_features::prefix_features,
 };
 use trading_infra::{
-    historical_data::{ArchiveKind, cached_daily_archive, visit_agg_trades, visit_verified_csv},
+    historical_data::{cached_daily_archive, visit_agg_trades, visit_verified_csv, ArchiveKind},
     observability::{
         compute::{ComputeObserver, ComputeOperation, ComputeOutput},
         current_process_identity,

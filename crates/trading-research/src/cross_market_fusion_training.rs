@@ -3,16 +3,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 
 use crate::{
-    cross_market_fusion::{CrossMarketFusionTrainingEvent, train_cross_market_fusion_model},
-    poly_markov::{PolyMarkovTrainingEvent, train_poly_markov_model},
+    cross_market_fusion::{train_cross_market_fusion_model, CrossMarketFusionTrainingEvent},
+    poly_markov::{train_poly_markov_model, PolyMarkovTrainingEvent},
     poly_two_leg_report::PolyTwoLegReportRow,
 };
 use trading_core::{
     cross_market_fusion::FrozenCrossMarketFusionModelV1,
-    poly_markov::{FrozenPolyMarkovModelV1, PolyMarkovObservation, project_poly_path},
+    poly_markov::{project_poly_path, FrozenPolyMarkovModelV1, PolyMarkovObservation},
     poly_two_leg_time::SamplePhase,
 };
 

@@ -1,10 +1,10 @@
 use super::*;
 use crate::oos_kernel::{canonical_serialized_bytes, sha256_prefixed};
 use crate::ten_minute_path_risk_v2::{
-    PATH_RISK_V2_RAW_PREDICTION_SCHEMA, V2CoverageTrainingReportV1, V2VolatilityHeadOutput,
-    future_oos::validate_candidate,
+    future_oos::validate_candidate, V2CoverageTrainingReportV1, V2VolatilityHeadOutput,
+    PATH_RISK_V2_RAW_PREDICTION_SCHEMA,
 };
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,

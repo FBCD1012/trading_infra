@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use serde::{Deserialize, Serialize};
 use trading_core::liquidity_wall_v2::{LiquidityApiSnapshotV2, WallInterpretationV2};
 use trading_infra::storage::{

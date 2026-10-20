@@ -5,12 +5,12 @@ use std::{
     path::Path,
 };
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use trading_infra::storage::managed_csv::{
-    AppendDurability, append_preformatted_rows, initialize_new,
+    append_preformatted_rows, initialize_new, AppendDurability,
 };
 
-use super::{LIVE_EVENT_HEADER, M2_LIVE_EVENTS_FILE, M2LiveEvent, M2LiveLifecycle, split_csv_line};
+use super::{split_csv_line, M2LiveEvent, M2LiveLifecycle, LIVE_EVENT_HEADER, M2_LIVE_EVENTS_FILE};
 
 pub(super) fn append_terminal_events(
     output_dir: &Path,

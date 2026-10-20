@@ -4,33 +4,33 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use serde::{Deserialize, Serialize};
 use trading_core::probability_metrics::optional_binary_auc;
 use trading_core::{
     event_contract::SETTLEMENT_PRICE_PROTOCOL,
     oos_kernel::{sha256_hex, sha256_prefixed},
     ten_minute_m0_model::{
-        FrozenM0ProbabilityModelV1, M0ModelKind, M0ProbabilityInput, predict_m0_probability,
-        validate_m0_model,
+        predict_m0_probability, validate_m0_model, FrozenM0ProbabilityModelV1, M0ModelKind,
+        M0ProbabilityInput,
     },
-    ten_minute_m0_probability::{M0Lead5mInput, build_m0_internal_input},
+    ten_minute_m0_probability::{build_m0_internal_input, M0Lead5mInput},
 };
 use trading_infra::storage::{
-    atomic_file::{Durability, WritePolicy, write_bytes},
+    atomic_file::{write_bytes, Durability, WritePolicy},
     atomic_json::pretty_bytes,
     directory_publish::{publish_idempotent_directory, unique_staging_path, valid_artifact_id},
 };
 
 use crate::{
-    poly_two_leg_report::{PolyTwoLegReportRow, load_poly_two_leg_markouts},
-    ten_minute_m0_dataset::{M0CoreRowV1, load_verified_m0_dataset},
+    poly_two_leg_report::{load_poly_two_leg_markouts, PolyTwoLegReportRow},
+    ten_minute_m0_dataset::{load_verified_m0_dataset, M0CoreRowV1},
     ten_minute_m0_probability::{
-        M0CandidateAudit, M0ScoredEvent, M0TrainingConfig, M0TrainingRow, persist_m0_model_atomic,
-        train_m0_fixed_channel,
+        persist_m0_model_atomic, train_m0_fixed_channel, M0CandidateAudit, M0ScoredEvent,
+        M0TrainingConfig, M0TrainingRow,
     },
     ten_minute_m0_validation::{
-        M0MetricSummary, M0ValidationRequirements, evaluate_m0_probability_quality,
+        evaluate_m0_probability_quality, M0MetricSummary, M0ValidationRequirements,
     },
 };
 

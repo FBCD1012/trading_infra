@@ -7,6 +7,7 @@ use trading_runtime::liquidity_wall_v2::engine::WallEngineSnapshotV2;
 
 fn sample_wall() -> WallObservationV2 {
     WallObservationV2 {
+        book_presence: None,
         wall_id: "bid:65000.0:7".into(),
         observed_at: Utc.timestamp_millis_opt(1_787_700_000_000).unwrap(),
         side: LiquiditySide::Below,

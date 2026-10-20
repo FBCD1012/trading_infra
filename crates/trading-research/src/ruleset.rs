@@ -3,13 +3,13 @@ use std::fmt::Write;
 use serde::Serialize;
 
 use trading_core::{
-    MarketDirection,
     alpha_rule::AlphaRuleId,
     backtest_protocol::{BacktestOutcome, BacktestReport, BacktestSignalResult},
     event_contract::{
         EventContractPayoff, EventOutcome, SETTLEMENT_HORIZON_MINUTES, STANDARD_WIN_R,
     },
     market_facts::{KlineStructureSetup, MarketGrade, WavePattern},
+    MarketDirection,
 };
 
 #[derive(Debug, Clone)]

@@ -74,6 +74,7 @@ pub struct LiquidityRuntime {
     maintenance: StorageMaintenance,
     maintenance_task: JoinHandle<()>,
     market_tape_guard: Option<MarketTapeGuard>,
+    analysis_shutdown_result: Option<std::sync::mpsc::Receiver<anyhow::Result<()>>>,
 }
 
 impl LiquidityRuntime {
@@ -88,11 +89,33 @@ impl LiquidityRuntime {
             maintenance,
             maintenance_task,
             market_tape_guard,
+            analysis_shutdown_result: None,
         }
+    }
+
+    pub(crate) fn with_analysis_shutdown_result(
+        mut self,
+        result: std::sync::mpsc::Receiver<anyhow::Result<()>>,
+    ) -> Self {
+        self.analysis_shutdown_result = Some(result);
+        self
     }
 
     pub async fn shutdown(mut self) -> anyhow::Result<()> {
         let mut first_error = self.tasks.shutdown().await.err();
+        if let Some(result) = self.analysis_shutdown_result.take() {
+            match result.try_recv() {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    first_error.get_or_insert(error);
+                }
+                Err(error) => {
+                    first_error.get_or_insert_with(|| {
+                        anyhow::anyhow!("analysis shutdown acknowledgement missing: {error}")
+                    });
+                }
+            }
+        }
         if let Some(guard) = self.market_tape_guard.take()
             && let Err(error) = guard.shutdown().await
         {
@@ -108,6 +131,37 @@ impl LiquidityRuntime {
             return Err(error);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn runtime_does_not_hide_analysis_checkpoint_failure() {
+        for send_error in [true, false] {
+            let (shutdown_tx, _) = watch::channel(false);
+            let (maintenance, maintenance_task) = StorageMaintenance::start(1);
+            let (result_tx, result_rx) = std::sync::mpsc::channel();
+            if send_error {
+                result_tx
+                    .send(Err(anyhow::anyhow!("injected checkpoint fsync failure")))
+                    .unwrap();
+            }
+            drop(result_tx);
+            let runtime = LiquidityRuntime::new(
+                LiquidityTaskSet::new(shutdown_tx, vec![], vec![]),
+                maintenance,
+                maintenance_task,
+                None,
+            )
+            .with_analysis_shutdown_result(result_rx);
+            assert!(
+                runtime.shutdown().await.is_err(),
+                "missing/failed analysis acknowledgement must not be reported as successful shutdown"
+            );
+        }
     }
 }
 
@@ -250,6 +304,10 @@ impl LiquidityWatchHandle {
     ) -> Self {
         let now = chrono::Utc::now();
         let (_, wall_v2_snapshot_rx) = watch::channel(LiquidityApiSnapshotV2 {
+            trade_input: None,
+            aggregate_depth: None,
+            adaptive_depth: None,
+            near_book: None,
             schema_version: "liquidity_api_snapshot.v2".into(),
             generated_at: now,
             symbol: "BTCUSDT".into(),

@@ -3,13 +3,13 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ten_minute_m2::{M2LiveOutcome, M2ProbabilityMetrics, m2_probability_metrics},
+    ten_minute_m2::{m2_probability_metrics, M2LiveOutcome, M2ProbabilityMetrics},
     ten_minute_path_risk_v2::{PathRiskV2Phase, PathSideV1},
 };
 
 use super::{
-    InputReasonV1, InputStatusV1, JOINT_SHADOW_SCHEMA, JointShadowStateV1,
-    validate_joint_shadow_state,
+    validate_joint_shadow_state, InputReasonV1, InputStatusV1, JointShadowStateV1,
+    JOINT_SHADOW_SCHEMA,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

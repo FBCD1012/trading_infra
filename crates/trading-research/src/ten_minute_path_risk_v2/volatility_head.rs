@@ -1,14 +1,14 @@
 use std::collections::BTreeSet;
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    LinearQuantileModelV2, PathRiskV2Dataset, PathRiskV2Phase, PathRiskV2Row, QuantileBoostConfig,
-    QuantileBoostModel, RemainingVolatilityScaleModel, VolatilityScaleKind,
     chronological_v2_window_split, fit_linear_quantile, fit_quantile_boosted_stumps,
     fit_remaining_volatility_scale, pinball_loss_v2, predict_remaining_volatility_bps,
-    project_non_crossing_quantiles,
+    project_non_crossing_quantiles, LinearQuantileModelV2, PathRiskV2Dataset, PathRiskV2Phase,
+    PathRiskV2Row, QuantileBoostConfig, QuantileBoostModel, RemainingVolatilityScaleModel,
+    VolatilityScaleKind,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -593,7 +593,7 @@ fn evaluate_v1(
     phase: PathRiskV2Phase,
     rows: &[&PathRiskV2Row],
 ) -> anyhow::Result<f64> {
-    use crate::ten_minute_path_risk::{PathRiskPhase, predict_path_distribution};
+    use crate::ten_minute_path_risk::{predict_path_distribution, PathRiskPhase};
     let old_phase = if phase == PathRiskV2Phase::M2 {
         PathRiskPhase::Seconds120
     } else {

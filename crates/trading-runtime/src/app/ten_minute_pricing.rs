@@ -811,6 +811,7 @@ mod tests {
             exchange_event_time: Some(ts),
             transaction_time: Some(ts),
             local_received_at: ts,
+            committed_frame: None,
         }
     }
 

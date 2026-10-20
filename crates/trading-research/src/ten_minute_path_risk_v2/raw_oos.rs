@@ -12,8 +12,8 @@ use super::{
 };
 
 pub use identity::{
-    PathRiskV2FutureOosIdentityV2, initialize_path_risk_v2_raw_oos_at,
-    load_path_risk_v2_raw_identity,
+    initialize_path_risk_v2_raw_oos_at, load_path_risk_v2_raw_identity,
+    PathRiskV2FutureOosIdentityV2,
 };
 pub use report::build_path_risk_v2_raw_oos_report;
 pub use runtime::{

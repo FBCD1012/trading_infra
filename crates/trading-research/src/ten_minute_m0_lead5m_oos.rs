@@ -5,7 +5,7 @@ use std::{
     path::Path,
 };
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use trading_core::{
@@ -15,9 +15,9 @@ use trading_core::{
 
 use crate::{
     poly_two_leg_report::{
-        PolyTwoLegParseRejectionReasonV1, PolyTwoLegReportRow, load_poly_two_leg_markouts,
+        load_poly_two_leg_markouts, PolyTwoLegParseRejectionReasonV1, PolyTwoLegReportRow,
     },
-    ten_minute_m0_lead5m::{Lead5mCohortV1, load_verified_lead5m_dataset},
+    ten_minute_m0_lead5m::{load_verified_lead5m_dataset, Lead5mCohortV1},
 };
 use trading_infra::process_lock::AdvisoryFileLock;
 

@@ -329,6 +329,10 @@ mod tests {
         let now_ms = Utc::now().timestamp_millis();
         let operation = wall_snapshot_operation("BTCUSDT", now_ms, &state);
         let snapshot = LiquidityApiSnapshotV2 {
+            trade_input: None,
+            aggregate_depth: None,
+            adaptive_depth: None,
+            near_book: None,
             schema_version: "liquidity_api_snapshot.v2".to_owned(),
             generated_at: Utc::now(),
             symbol: "BTCUSDT".to_owned(),

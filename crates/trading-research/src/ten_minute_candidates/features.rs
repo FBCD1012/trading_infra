@@ -5,7 +5,7 @@ use trading_core::stable_hash::fnv1a64_hex;
 
 use crate::ten_minute_pricing::PricingMarkoutRecord;
 
-use super::calibration::{MarketSession, market_session};
+use super::calibration::{market_session, MarketSession};
 
 const BIN_SCHEMA_VERSION: &str = "ten-minute-candidate-bins.v2";
 pub const CONTEXT_SCHEMA_VERSION: &str = "ten_minute_pricing_context.v1";
@@ -697,8 +697,8 @@ pub(crate) fn stable_hash(value: &str) -> String {
 mod tests {
     use crate::{
         ten_minute_candidates::features::{
-            CandidateFeature, FeatureValue, NumericBucket, calibrate_feature_bins,
-            observation_from_record, predicates_for_observation,
+            calibrate_feature_bins, observation_from_record, predicates_for_observation,
+            CandidateFeature, FeatureValue, NumericBucket,
         },
         ten_minute_pricing::PricingMarkoutRecord,
     };
@@ -793,16 +793,12 @@ mod tests {
             observation.values.get(&CandidateFeature::ZToStrike),
             Some(&FeatureValue::Numeric(0.5))
         );
-        assert!(
-            !observation
-                .values
-                .contains_key(&CandidateFeature::MicropriceOffsetBps)
-        );
-        assert!(
-            !observation
-                .values
-                .contains_key(&CandidateFeature::FlowState)
-        );
+        assert!(!observation
+            .values
+            .contains_key(&CandidateFeature::MicropriceOffsetBps));
+        assert!(!observation
+            .values
+            .contains_key(&CandidateFeature::FlowState));
     }
 
     #[test]

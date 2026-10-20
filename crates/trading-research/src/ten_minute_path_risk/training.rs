@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use chrono::{Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use trading_core::probability_math::stable_sigmoid as sigmoid;
@@ -8,10 +8,10 @@ use trading_core::probability_math::stable_sigmoid as sigmoid;
 use crate::oos_kernel::sha256_hex;
 
 use super::{
-    FrozenPathRiskModel, LinearPathHead, PATH_RISK_MODEL_SCHEMA_VERSION,
+    pinball_loss, predict_path_distribution, FrozenPathRiskModel, LinearPathHead,
     PathDistributionPrediction, PathQuantileModel, PathRiskDataset, PathRiskDatasetRow,
     PathRiskFirstSideModel, PathRiskModelState, PathRiskPhase, PathRiskPhaseModel,
-    PathTouchCurveModel, PredictedPathQuantiles, pinball_loss, predict_path_distribution,
+    PathTouchCurveModel, PredictedPathQuantiles, PATH_RISK_MODEL_SCHEMA_VERSION,
 };
 
 pub const PATH_RISK_TRAINING_REPORT_SCHEMA_VERSION: &str =
@@ -307,6 +307,6 @@ mod fit;
 
 use fit::*;
 pub(super) use fit::{
-    PathRiskPurePathMetrics, evaluate_path_risk_phase_for_research,
-    fit_path_risk_phase_for_research,
+    evaluate_path_risk_phase_for_research, fit_path_risk_phase_for_research,
+    PathRiskPurePathMetrics,
 };

@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use trading_infra::process_lock::RecoverablePidLock;
@@ -14,18 +14,18 @@ use trading_infra::storage::{
     atomic_file::{self, Durability, WritePolicy},
     atomic_json,
     csv::quote_field,
-    managed_csv::{self, AppendDurability, append_preformatted_rows},
+    managed_csv::{self, append_preformatted_rows, AppendDurability},
 };
 
 use crate::oos_kernel::{canonical_serialized_bytes, sha256_hex};
 
 use super::dataset::{csv_field, csv_indexes, load_snapshots, parse_timestamp_ms, split_csv_line};
 use super::{
+    build_path_risk_dataset, load_path_risk_artifact, load_path_risk_structural_candidate,
+    predict_path_distribution, predict_path_risk_structural_candidate, validate_path_risk_model,
     FrozenPathRiskModel, PathDistributionPrediction, PathRiskDatasetConfig, PathRiskDatasetRow,
     PathRiskFeatureRecipe, PathRiskModelState, PathRiskPhase, PathRiskStructuralCandidateOutput,
-    PathRiskTrainingOutput, PathRiskVariantKind, build_path_risk_dataset, load_path_risk_artifact,
-    load_path_risk_structural_candidate, predict_path_distribution,
-    predict_path_risk_structural_candidate, validate_path_risk_model,
+    PathRiskTrainingOutput, PathRiskVariantKind,
 };
 
 mod lifecycle;

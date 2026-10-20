@@ -1,10 +1,10 @@
 use std::path::Path;
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 
 use super::{
-    FrozenM2ProbabilityModel, M2_DATASET_SCHEMA_VERSION, M2_MODEL_SCHEMA_VERSION, M2Dataset,
-    M2ModelState, validate_m2_model,
+    validate_m2_model, FrozenM2ProbabilityModel, M2Dataset, M2ModelState,
+    M2_DATASET_SCHEMA_VERSION, M2_MODEL_SCHEMA_VERSION,
 };
 
 pub fn persist_m2_dataset_atomic(path: &Path, dataset: &M2Dataset) -> anyhow::Result<()> {

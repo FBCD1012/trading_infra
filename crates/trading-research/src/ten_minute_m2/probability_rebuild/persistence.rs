@@ -1,8 +1,8 @@
 use std::{fs, path::Path};
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 
-use super::{PROBABILITY_REBUILD_REPORT_SCHEMA_VERSION, ProbabilityRebuildRunReportV1};
+use super::{ProbabilityRebuildRunReportV1, PROBABILITY_REBUILD_REPORT_SCHEMA_VERSION};
 
 pub fn persist_probability_rebuild_report_atomic(
     path: &Path,

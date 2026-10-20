@@ -512,11 +512,35 @@ fn write_executable(path: &Path, contents: &str) {
 }
 
 fn temp_dir() -> PathBuf {
-    let path = std::env::temp_dir().join(format!(
-        "path-risk-v2-launcher-{}-{}",
-        std::process::id(),
-        chrono::Utc::now().timestamp_nanos_opt().unwrap()
-    ));
-    fs::create_dir_all(&path).unwrap();
-    path
+    temp_dir_at(chrono::Utc::now().timestamp_nanos_opt().unwrap())
+}
+
+#[test]
+fn concurrent_fixture_timestamp_collision_never_reuses_a_directory() {
+    let timestamp = chrono::Utc::now().timestamp_nanos_opt().unwrap();
+    let first = temp_dir_at(timestamp);
+    let second = temp_dir_at(timestamp);
+    assert_ne!(
+        first, second,
+        "fixture scripts and cleanup must not overlap"
+    );
+    fs::remove_dir_all(first).unwrap();
+    fs::remove_dir_all(second).unwrap();
+}
+
+fn temp_dir_at(timestamp: i64) -> PathBuf {
+    // Wall-clock precision is not a uniqueness guarantee for concurrent tests.
+    // Reserve exclusively: never share fake executables or cleanup ownership.
+    for attempt in 0..10_000 {
+        let path = std::env::temp_dir().join(format!(
+            "path-risk-v2-launcher-{}-{timestamp}-{attempt}",
+            std::process::id()
+        ));
+        match fs::create_dir(&path) {
+            Ok(()) => return path,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("cannot reserve launcher fixture directory: {e}"),
+        }
+    }
+    panic!("launcher fixture directory attempts exhausted")
 }

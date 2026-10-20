@@ -1,14 +1,14 @@
 //! Past-only RAW direction/path stacking. Diagnostic only until new Future OOS.
 use crate::{
-    raw_path_model::{FEATURE_NAMES, PhaseRow},
+    raw_path_model::{PhaseRow, FEATURE_NAMES},
     ten_minute_path_risk_v2::{
-        QuantileBoostConfig, QuantileBoostModel, fit_quantile_boosted_stumps,
-        project_non_crossing_quantiles,
+        fit_quantile_boosted_stumps, project_non_crossing_quantiles, QuantileBoostConfig,
+        QuantileBoostModel,
     },
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -17,11 +17,11 @@ use std::{
     path::Path,
 };
 use trading_core::{
-    logistic_training::{LogisticTrainingConfig, fit_weighted_logistic},
+    logistic_training::{fit_weighted_logistic, LogisticTrainingConfig},
     path_structure_raw_v2::PathStructureRawSettlementV2,
     probability_metrics::{binary_log_loss, fit_compatible_platt, optional_binary_auc},
     raw_joint_probability::{
-        Calibrator, LogisticModel, fusion_feature_names, fusion_features, path_features,
+        fusion_feature_names, fusion_features, path_features, Calibrator, LogisticModel,
     },
 };
 use trading_infra::{
@@ -260,7 +260,11 @@ pub fn fit_bases(prior: &[Window]) -> Result<BaseModels> {
                 .iter()
                 .map(|w| {
                     let p = if phase == 120 { &w.m2 } else { &w.m3 };
-                    if up { p.up_bps } else { p.down_bps }
+                    if up {
+                        p.up_bps
+                    } else {
+                        p.down_bps
+                    }
                 })
                 .collect::<Vec<_>>();
             let mut models = Vec::new();
@@ -651,11 +655,9 @@ mod tests {
             trained_through_ms: w.m2.window_start_ms,
             actionable: false,
         };
-        assert!(
-            evidence(&base, &w)
-                .unwrap_err()
-                .to_string()
-                .contains("current/future")
-        );
+        assert!(evidence(&base, &w)
+            .unwrap_err()
+            .to_string()
+            .contains("current/future"));
     }
 }

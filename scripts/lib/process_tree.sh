@@ -208,14 +208,17 @@ stop_process_tree() {
 
 stop_process_trees_parallel() {
   local grace_sec="${1:-${PROCESS_STOP_GRACE_SEC:-30}}"
+  local quiet="${PROCESS_STOP_QUIET:-0}"
+  local outer_report=0
+  [[ "${PROCESS_STOP_REPORT_OWNER:-}" != outer ]] || outer_report=1
   local roots="" captured_pids="" tree root_pid pid
-  local attempts attempt remaining last_reported_second="-1"
+  local attempts attempt remaining last_reported_second="-1" child_status failed_status=0
   shift || true
 
   for root_pid in "$@"; do
     [[ -n "$root_pid" ]] || continue
+    roots="${roots} ${root_pid}"
     if process_is_running "$root_pid"; then
-      roots="${roots} ${root_pid}"
       tree="$(process_tree_snapshot "$root_pid")"
       captured_pids="${captured_pids}"$'\n'"${tree}"
     fi
@@ -225,7 +228,15 @@ stop_process_trees_parallel() {
   # Keep the complete pre-stop snapshot available to the second-signal force
   # path, including descendants that may become orphaned during shutdown.
   FORCE_CLEANUP_PIDS="$captured_pids"
-  printf '[停止] 正在并行排空自有进程 · 最长%ss；再次Ctrl-C立即强制退出\n' "$grace_sec" >&2
+  if ((outer_report == 1)); then
+    : # The composed launcher owns progress and whole-workflow completion.
+  elif [[ "$quiet" == 1 ]]; then
+    if [[ -t 2 ]]; then printf '\r\033[2K' >&2; fi
+    printf '[停止] 正在并行排空自有进程并保存检查点' >&2
+    if [[ ! -t 2 ]]; then printf '\n' >&2; fi
+  else
+    printf '[停止] 正在并行排空自有进程 · 最长%ss；再次Ctrl-C立即强制退出\n' "$grace_sec" >&2
+  fi
 
   # Every root receives TERM before any waiting starts, so grace periods do
   # not accumulate across OOS, supervisor, and the market-data owner.
@@ -244,18 +255,43 @@ stop_process_trees_parallel() {
       process_is_running "$pid" && remaining=$((remaining + 1))
     done
     if ((remaining == 0)); then
-      for root_pid in $roots; do wait "$root_pid" 2>/dev/null || true; done
-      printf '[停止] 所有自有进程已安全退出\n' >&2
+      for root_pid in $roots; do
+        child_status=0
+        wait "$root_pid" 2>/dev/null || child_status=$?
+        case "$child_status" in 0|130|143) ;; *) failed_status="$child_status" ;; esac
+      done
+      if ((failed_status != 0)); then
+        printf '\n[停止失败] 自有子进程退出码=%s；请检查写入/检查点日志\n' "$failed_status" >&2
+        return "$failed_status"
+      fi
+      if ((outer_report == 1)); then return 0; fi
+      if [[ "$quiet" == 1 && -t 2 ]]; then printf '\r\033[2K' >&2; fi
+      if [[ "$quiet" == 1 ]]; then
+        printf '[停止] 所有自有进程已退出\n' >&2
+      else
+        printf '[停止] 所有自有进程已安全退出\n' >&2
+      fi
       return 0
     fi
     if ((attempt % 20 == 0)) && ((attempt / 20 != last_reported_second)); then
       last_reported_second=$((attempt / 20))
-      printf '[停止] 排空中 · 剩余进程=%s · %ss/%ss\n' \
-        "$remaining" "$last_reported_second" "$grace_sec" >&2
+      if ((outer_report == 1)); then
+        :
+      elif [[ "$quiet" != 1 ]]; then
+        printf '[停止] 排空中 · 剩余进程=%s · %ss/%ss\n' \
+          "$remaining" "$last_reported_second" "$grace_sec" >&2
+      elif [[ -t 2 ]]; then
+        printf '\r\033[2K[停止] 保存检查点 · 剩余进程=%s' "$remaining" >&2
+      fi
     fi
     sleep 0.05
   done
 
+  if [[ "$quiet" == 1 && -t 2 ]]; then printf '\r\033[2K' >&2; fi
+  if [[ "${PROCESS_STOP_FORCE:-1}" == 0 ]]; then
+    printf '[停止未完成] 排空超过%ss；保留仍在写入的进程，不发送KILL\n' "$grace_sec" >&2
+    return 1
+  fi
   printf '[强制] 并行排空超过%ss，结束剩余进程\n' "$grace_sec" >&2
   for pid in $captured_pids; do
     if process_is_running "$pid"; then

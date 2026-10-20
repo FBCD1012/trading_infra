@@ -1,7 +1,7 @@
 //! Pre-T0 replay anchors, explicitly not original live observations.
 use crate::raw_joint_model::{load_windows, sha};
-use anyhow::{Context, Result, ensure};
-use serde_json::{Value, json};
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     fs::{self, File},

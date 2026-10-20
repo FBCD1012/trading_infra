@@ -138,6 +138,13 @@ mod tests {
             .expect("response");
 
         assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get("x-trading-depth-capability")
+                .and_then(|value| value.to_str().ok()),
+            Some("continuous-local-clock-v1")
+        );
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("body");

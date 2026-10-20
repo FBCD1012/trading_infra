@@ -549,7 +549,8 @@ fn main() -> Result<()> {
                 wall_rejection,
                 regime_source: replay_source("regime", &rolling_hash, &row, as_of_ms),
                 candle_feature_names: &candle_feature_names(),
-                candle_features: &row.candle_features,
+                candle_features: Some(&row.candle_features),
+                regime_rejection: None,
             })?;
             let state = derive(&evidence)?;
             Ok((evidence, state))

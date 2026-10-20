@@ -656,5 +656,9 @@ pub(super) fn rejection_pass(
 }
 
 pub(super) fn weighted_mean(sum: f64, count: usize) -> f64 {
-    if count == 0 { 0.0 } else { sum / count as f64 }
+    if count == 0 {
+        0.0
+    } else {
+        sum / count as f64
+    }
 }

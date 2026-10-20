@@ -14,6 +14,7 @@ pub enum AttributionCompletionV2 {
 #[derive(Debug, Clone, PartialEq)]
 pub struct WallLifecycleFactsV2 {
     pub relative_size_qualified: bool,
+    pub currently_qualified: bool,
     pub age_ms: u64,
     pub peak_quantity: f64,
     pub current_quantity: f64,
@@ -106,14 +107,20 @@ pub fn evaluate_wall_lifecycle(
     };
 
     let mut evidence = Vec::new();
-    if facts.relative_size_qualified {
+    if facts.currently_qualified {
         evidence.push(WallEvidenceReasonV2::RelativeSizeThresholdMet);
     }
     if facts.consecutive_updates >= policy.minimum_candidate_updates {
         evidence.push(WallEvidenceReasonV2::ConsecutiveUpdatesMet);
     }
 
-    if facts.consecutive_updates < policy.minimum_candidate_updates {
+    // A candidate that disappeared before confirmation is still withdrawn (or
+    // consumed), not an indefinitely active Forming wall. Quality checks above
+    // retain precedence and pending attribution is interpreted below.
+    if facts.currently_visible
+        && facts.currently_qualified
+        && facts.consecutive_updates < policy.minimum_candidate_updates
+    {
         return WallLifecycleDecisionV2 {
             state: WallLifecycleStateV2::Forming,
             interpretation: WallInterpretationV2::Unclassified,
@@ -161,6 +168,7 @@ pub fn evaluate_wall_lifecycle(
         ]);
         WallInterpretationV2::SuspectedSpoof
     } else if facts.execution_refill_cycles >= policy.iceberg_min_cycles
+        && facts.currently_qualified
         && cumulative_execution_ratio > policy.iceberg_cumulative_execution_ratio
         && refill_ratio >= policy.refill_ratio
         && facts.currently_visible
@@ -171,6 +179,7 @@ pub fn evaluate_wall_lifecycle(
         ]);
         WallInterpretationV2::PossibleIceberg
     } else if facts.matched_trade_quantity > 0.0
+        && facts.currently_qualified
         && refill_ratio >= policy.refill_ratio
         && facts.currently_visible
     {
@@ -180,7 +189,10 @@ pub fn evaluate_wall_lifecycle(
             WallEvidenceReasonV2::VisibleQuantityRestored,
         ]);
         WallInterpretationV2::AbsorbingLiquidity
-    } else if facts.currently_visible && facts.age_ms >= policy.confirmed_liquidity_ms {
+    } else if facts.currently_visible
+        && facts.currently_qualified
+        && facts.age_ms >= policy.confirmed_liquidity_ms
+    {
         evidence.push(WallEvidenceReasonV2::PersistentAboveConfirmationThreshold);
         WallInterpretationV2::ConfirmedLiquidity
     } else if !facts.currently_visible && facts.attribution == AttributionCompletionV2::Pending {
@@ -328,6 +340,7 @@ mod tests {
     fn facts() -> WallLifecycleFactsV2 {
         WallLifecycleFactsV2 {
             relative_size_qualified: true,
+            currently_qualified: true,
             age_ms: 5_000,
             peak_quantity: 100.0,
             current_quantity: 100.0,
@@ -358,6 +371,46 @@ mod tests {
         let decision = evaluate_wall_lifecycle(&input, &policy());
         assert_eq!(decision.state, WallLifecycleStateV2::Forming);
         assert_eq!(decision.interpretation, WallInterpretationV2::Unclassified);
+    }
+
+    #[test]
+    fn disappeared_early_candidate_is_not_an_active_forming_wall() {
+        for updates in [1, 2] {
+            for attribution in [
+                AttributionCompletionV2::Complete,
+                AttributionCompletionV2::Pending,
+            ] {
+                let mut input = facts();
+                input.consecutive_updates = updates;
+                input.currently_visible = false;
+                input.current_quantity = 0.0;
+                input.attribution = attribution;
+                let decision = evaluate_wall_lifecycle(&input, &policy());
+                assert_eq!(decision.state, WallLifecycleStateV2::Withdrawn);
+                if attribution == AttributionCompletionV2::Pending {
+                    assert_eq!(decision.interpretation, WallInterpretationV2::Unresolved);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn consumed_early_candidate_is_not_an_active_forming_wall() {
+        let mut input = facts();
+        input.consecutive_updates = 1;
+        input.currently_visible = false;
+        input.current_quantity = 0.0;
+        input.matched_trade_quantity = 100.0;
+        input.cumulative_matched_trade_quantity = 100.0;
+        assert_eq!(
+            evaluate_wall_lifecycle(&input, &policy()).state,
+            WallLifecycleStateV2::Consumed
+        );
+        input.depth_fresh = false;
+        assert_eq!(
+            evaluate_wall_lifecycle(&input, &policy()).state,
+            WallLifecycleStateV2::Unavailable
+        );
     }
 
     #[test]

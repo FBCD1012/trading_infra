@@ -14,28 +14,28 @@ use trading_core::{candidate_protocol, ten_minute_fair_value::FrozenTenMinuteFai
 use crate::{
     ten_minute_candidates::{
         calibration::{
-            CalibrationReadiness, CalibrationRequirements, CalibrationStatus,
-            evaluate_calibration_readiness,
+            evaluate_calibration_readiness, CalibrationReadiness, CalibrationRequirements,
+            CalibrationStatus,
         },
         config::{
             TenMinuteCandidateMiningConfig, TenMinuteCandidateRejectionConfig,
             TenMinuteCandidateThresholdConfig,
         },
-        drift::{DriftAssessment, DriftStatus, build_drift_window_summary, update_drift_status},
+        drift::{build_drift_window_summary, update_drift_status, DriftAssessment, DriftStatus},
         features::stable_hash,
         features::{
-            CandidateFeature, CandidateObservation, FeatureValue, FrozenFeatureBins,
-            calibrate_observation_bins,
+            calibrate_observation_bins, CandidateFeature, CandidateObservation, FeatureValue,
+            FrozenFeatureBins,
         },
         mining::{
-            CandidateBlockEvidence, CandidateWindowConfig, CandidateWindowMetric,
-            TenMinuteCandidateSignature, build_candidate_window_metrics,
+            build_candidate_window_metrics, CandidateBlockEvidence, CandidateWindowConfig,
+            CandidateWindowMetric, TenMinuteCandidateSignature,
         },
     },
     ten_minute_fair_value::{
-        FairModelValidationState, FairModelValidationSummary, GamTrainingConfig,
         evaluate_model_validation, observe_future_model_validation, train_fair_model,
-        training_row_from_observation,
+        training_row_from_observation, FairModelValidationState, FairModelValidationSummary,
+        GamTrainingConfig,
     },
 };
 
@@ -371,10 +371,10 @@ mod tests {
         features::{CandidateFeature, CandidateObservation, FeatureValue},
         mining::CandidateDirection,
         state::{
-            CandidateInputProtocol, CandidateMiningState, CandidateValidationStatus,
-            CandidateWindowUpdate, apply_candidate_window as apply_candidate_window_with_protocol,
+            apply_candidate_window as apply_candidate_window_with_protocol,
             candidate_governance_policy_hash, candidate_protocol_hash, load_candidate_state,
-            persist_fair_model_atomic,
+            persist_fair_model_atomic, CandidateInputProtocol, CandidateMiningState,
+            CandidateValidationStatus, CandidateWindowUpdate,
         },
     };
 
@@ -466,13 +466,11 @@ mod tests {
             report.calibration_readiness.status,
             CalibrationStatus::Provisional
         );
-        assert!(
-            report
-                .calibration_readiness
-                .blockers
-                .iter()
-                .any(|value| value == "span<72h")
-        );
+        assert!(report
+            .calibration_readiness
+            .blockers
+            .iter()
+            .any(|value| value == "span<72h"));
         assert!(!report.bins_frozen);
         assert!(state.bins.is_none());
     }
@@ -603,21 +601,17 @@ mod tests {
         };
         let report = apply_candidate_window(&mut state, &config, &discovery).expect("discovery");
         assert!(!report.newly_frozen.is_empty());
-        assert!(
-            state
-                .candidates
-                .values()
-                .all(|candidate| candidate.validation.samples == 0)
-        );
+        assert!(state
+            .candidates
+            .values()
+            .all(|candidate| candidate.validation.samples == 0));
 
         let duplicate = apply_candidate_window(&mut state, &config, &discovery).expect("duplicate");
         assert!(duplicate.duplicate_window);
-        assert!(
-            state
-                .candidates
-                .values()
-                .all(|candidate| candidate.validation.samples == 0)
-        );
+        assert!(state
+            .candidates
+            .values()
+            .all(|candidate| candidate.validation.samples == 0));
 
         apply_candidate_window(
             &mut state,
@@ -634,12 +628,10 @@ mod tests {
             },
         )
         .expect("validation");
-        assert!(
-            state
-                .candidates
-                .values()
-                .any(|candidate| candidate.validation.samples > 0)
-        );
+        assert!(state
+            .candidates
+            .values()
+            .any(|candidate| candidate.validation.samples > 0));
     }
 
     #[test]
@@ -704,11 +696,9 @@ mod tests {
             },
         )
         .expect_err("auto registration must fail");
-        assert!(
-            error
-                .to_string()
-                .contains("automatic Paper or Live registration")
-        );
+        assert!(error
+            .to_string()
+            .contains("automatic Paper or Live registration"));
     }
 
     #[test]
@@ -809,11 +799,9 @@ mod tests {
         )
         .expect_err("an event cluster must belong to only one research window");
 
-        assert!(
-            error
-                .to_string()
-                .contains("event cluster was already consumed")
-        );
+        assert!(error
+            .to_string()
+            .contains("event cluster was already consumed"));
         assert_eq!(state.processed_windows.len(), 1);
     }
 

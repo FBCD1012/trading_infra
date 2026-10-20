@@ -4,15 +4,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use chrono::{Timelike, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::oos_kernel::sha256_hex;
 
 use super::{
-    FrozenM2ProbabilityModel, M2Candidate, M2CandidateTrainingReport, M2DatasetRow, M2Phase,
-    M2ProbabilityMetrics, M2TrainingConfig, m2_probability_metrics, train_m2_candidate,
+    m2_probability_metrics, train_m2_candidate, FrozenM2ProbabilityModel, M2Candidate,
+    M2CandidateTrainingReport, M2DatasetRow, M2Phase, M2ProbabilityMetrics, M2TrainingConfig,
 };
 
 pub const RECONSTRUCTED_PRETRAIN_PROTOCOL_VERSION: &str = "ten_minute_binance_vision_replay.v1";

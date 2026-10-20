@@ -238,6 +238,10 @@ fn complete_evaluation(m2_time_ms: i64, m3_time_ms: i64) -> JointEvaluationV1 {
 
 fn snapshot(generated_at_ms: i64, warmed_up: bool, continuous: bool) -> LiquidityApiSnapshotV2 {
     LiquidityApiSnapshotV2 {
+        trade_input: None,
+        aggregate_depth: None,
+        adaptive_depth: None,
+        near_book: None,
         schema_version: "liquidity_api_snapshot.v2".into(),
         generated_at: Utc.timestamp_millis_opt(generated_at_ms).single().unwrap(),
         symbol: "BTCUSDT".into(),

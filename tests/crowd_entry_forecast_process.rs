@@ -128,6 +128,7 @@ fn snapshot(
                 exchange_event_time: Some(generated_at - chrono::Duration::milliseconds(age_ms)),
                 transaction_time: Some(generated_at - chrono::Duration::milliseconds(age_ms)),
                 local_received_at: generated_at - chrono::Duration::milliseconds(age_ms),
+                committed_frame: None,
             }
         })
         .collect();

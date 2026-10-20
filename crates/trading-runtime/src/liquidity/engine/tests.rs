@@ -508,6 +508,7 @@ fn depth_delta_tape_rows_use_recent_trades_to_split_execute_and_cancel() {
         exchange_event_time: Some(now - chrono::Duration::milliseconds(200)),
         transaction_time: Some(now - chrono::Duration::milliseconds(200)),
         local_received_at: now - chrono::Duration::milliseconds(200),
+        committed_frame: None,
     });
 
     let rows = super::build_depth_delta_tape_rows(
@@ -606,6 +607,7 @@ fn rest_fallback_trigger_uses_recovery_stale_threshold_not_execution_latency_gat
         exchange_event_time: Some(now - Duration::seconds(1)),
         transaction_time: Some(now - Duration::seconds(1)),
         local_received_at: now - Duration::seconds(1),
+        committed_frame: None,
     };
     let fresh_trade = crate::liquidity::monitor::AggTradeSample {
         local_received_at: now - Duration::seconds(1),
@@ -669,6 +671,7 @@ fn agg_trade_rest_recovery_continues_while_id_gap_is_open_even_when_feed_is_fres
         exchange_event_time: Some(now),
         transaction_time: Some(now),
         local_received_at: now,
+        committed_frame: None,
     };
     let mut cursor = super::AggTradeRecoveryCursor::default();
     cursor.observe_live_id(100);
@@ -759,6 +762,7 @@ fn aggregate_trade_rest_recovery_requires_an_observed_sequence_gap() {
         exchange_event_time: Some(now - Duration::seconds(60)),
         transaction_time: Some(now - Duration::seconds(60)),
         local_received_at: now - Duration::seconds(60),
+        committed_frame: None,
     };
     let mut cursor = super::AggTradeRecoveryCursor::default();
     cursor.observe_live_id(100);

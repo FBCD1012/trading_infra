@@ -1,4 +1,4 @@
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use serde::{Deserialize, Serialize};
 
 use super::analysis::{BtcOptionsPortraitV1, StrikeLiquidityNodeV1};

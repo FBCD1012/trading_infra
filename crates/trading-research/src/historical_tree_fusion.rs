@@ -1,8 +1,8 @@
 //! Research-only non-logit conditional probability comparison on causal OOF evidence.
-use crate::raw_joint_model::{Evidence, probability_metrics, sha};
-use anyhow::{Context, Result, ensure};
+use crate::raw_joint_model::{probability_metrics, sha, Evidence};
+use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{
     fs::File,
     io::{BufRead, BufReader, Write},

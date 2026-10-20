@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, fs, path::Path};
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use serde::{Deserialize, Serialize};
 use trading_core::{oos_kernel::serialized_sha256_prefixed, probability_metrics::binary_log_loss};
 use trading_infra::storage::{
@@ -10,15 +10,15 @@ use trading_infra::storage::{
 
 use crate::{
     ten_minute_joint_shadow::{
-        InputStatusV1, JointEvaluationV1, JointShadowEventV1, JointShadowStateV1,
-        load_joint_shadow_state,
+        load_joint_shadow_state, InputStatusV1, JointEvaluationV1, JointShadowEventV1,
+        JointShadowStateV1,
     },
     ten_minute_m2::M2LiveOutcome,
 };
 
 use super::{
-    JOINT_PROBABILITY_SCHEMA_V1, JointProbabilityArtifactV1, JointProbabilityRowV1,
-    JointProbabilitySourceTierV1, predict_joint_probability,
+    predict_joint_probability, JointProbabilityArtifactV1, JointProbabilityRowV1,
+    JointProbabilitySourceTierV1, JOINT_PROBABILITY_SCHEMA_V1,
 };
 
 pub const JOINT_PROBABILITY_OOS_SCHEMA_V1: &str = "ten_minute_joint_probability_future_oos.v1";

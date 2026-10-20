@@ -7,12 +7,12 @@ use serde::{Deserialize, Serialize};
 
 use trading_core::{
     governance::{
-        AlphaGovernanceAssessment, AlphaGovernanceState, GovernanceThresholds,
-        assess_rule_governance,
+        assess_rule_governance, AlphaGovernanceAssessment, AlphaGovernanceState,
+        GovernanceThresholds,
     },
-    strategy_risk::{StrategyOutcome, StrategyRiskMetrics, calculate_strategy_risk_metrics},
+    strategy_risk::{calculate_strategy_risk_metrics, StrategyOutcome, StrategyRiskMetrics},
 };
-use trading_infra::feed_slo::{FeedSloSummary, load_feed_observations_jsonl, summarize_feed_slo};
+use trading_infra::feed_slo::{load_feed_observations_jsonl, summarize_feed_slo, FeedSloSummary};
 
 const DEFAULT_SLO_FEEDS: &[&str] = &[
     "price",
@@ -141,7 +141,7 @@ fn format_optional_ms(value: Option<u64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use trading_infra::feed_slo::{FeedObservation, append_feed_observation_jsonl};
+    use trading_infra::feed_slo::{append_feed_observation_jsonl, FeedObservation};
 
     #[test]
     fn default_ops_report_loads_runtime_storage_slo_feeds() {
@@ -156,16 +156,12 @@ mod tests {
             .expect("storage maintenance SLO");
 
         let summaries = load_slo_summaries_from_dir(&root).expect("load default SLO feeds");
-        assert!(
-            summaries
-                .iter()
-                .any(|summary| summary.feed == "runtime_recorder")
-        );
-        assert!(
-            summaries
-                .iter()
-                .any(|summary| summary.feed == "storage_maintenance")
-        );
+        assert!(summaries
+            .iter()
+            .any(|summary| summary.feed == "runtime_recorder"));
+        assert!(summaries
+            .iter()
+            .any(|summary| summary.feed == "storage_maintenance"));
         let _ = std::fs::remove_dir_all(root);
     }
 }

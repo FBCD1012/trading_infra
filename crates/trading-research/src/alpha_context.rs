@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use trading_core::event_contract::{SETTLEMENT_HORIZON_SECS, STANDARD_WIN_R};
 pub use trading_infra::alpha_context_markout::{
-    AlphaContextMarkoutRecord, load_alpha_context_markouts_csv,
+    load_alpha_context_markouts_csv, AlphaContextMarkoutRecord,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]

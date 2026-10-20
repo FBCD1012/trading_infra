@@ -11,7 +11,7 @@ use tokio::{
 };
 use tracing::debug;
 
-use trading_core::market_ingress::MarketFeedKind;
+use trading_core::market_ingress::{CommittedMarketFrameEvidenceV1, MarketFeedKind};
 use trading_core::{market_data::Candle, rolling_buffer::RollingBuffer};
 use trading_infra::{
     binance_depth::{parse_depth_stream_event, subscribe_depth_stream_observed},
@@ -440,9 +440,26 @@ fn parse_journaled_depth(frame: CommittedMarketRawFrame) -> anyhow::Result<Depth
 }
 
 fn parse_journaled_agg_trade(frame: CommittedMarketRawFrame) -> anyhow::Result<AggTradeEvent> {
+    let identity = frame
+        .identity
+        .clone()
+        .context("journaled aggregate trade has no stable identity")?;
+    anyhow::ensure!(
+        identity.feed == MarketFeedKind::AggTrade,
+        "journaled aggregate trade has wrong feed identity"
+    );
+    let committed_frame = CommittedMarketFrameEvidenceV1::new(
+        identity,
+        frame.durable_at,
+        frame
+            .source
+            .context("journaled aggregate trade has no frame source")?,
+        frame.payload_sha256.clone(),
+    )?;
     let (text, received_at) = journaled_text(frame)?;
     let mut event = parse_agg_trade_event(&text)?.data;
     event.local_received_at = received_at;
+    event.committed_frame = Some(committed_frame);
     Ok(event)
 }
 
@@ -686,6 +703,7 @@ pub fn agg_trade_sample_from_event(event: &AggTradeEvent) -> Option<AggTradeSamp
         exchange_event_time: chrono::DateTime::<Utc>::from_timestamp_millis(event.event_time),
         transaction_time: chrono::DateTime::<Utc>::from_timestamp_millis(event.trade_time),
         local_received_at: event.local_received_at,
+        committed_frame: event.committed_frame.clone(),
     })
 }
 
@@ -711,8 +729,8 @@ mod tests {
     use super::{
         DepthIngressEvent, FuturesIngressEvent, ReconnectBackoff, agg_trade_sample_from_event,
         closed_candle_history_quality, liquidation_sample_from_event, merge_closed_candle_seed,
-        merge_closed_candle_seed_at, parse_journaled_depth, parse_journaled_futures,
-        reconnect_delay_for_attempt,
+        merge_closed_candle_seed_at, parse_journaled_agg_trade, parse_journaled_depth,
+        parse_journaled_futures, reconnect_delay_for_attempt,
     };
     use chrono::Utc;
     use std::time::Duration;
@@ -807,6 +825,7 @@ mod tests {
             is_buyer_maker: false,
             trade_time: 1_710_000_000_100,
             local_received_at: received_at,
+            committed_frame: None,
         };
 
         let sample = agg_trade_sample_from_event(&event).expect("valid trade should normalize");
@@ -823,6 +842,34 @@ mod tests {
         );
         assert_eq!(sample.local_received_at, received_at);
         assert!(sample.aggressive_buy);
+        assert!(sample.committed_frame.is_none());
+    }
+
+    #[test]
+    fn journaled_aggregate_trade_preserves_committed_frame_evidence() {
+        let received_at = Utc::now();
+        let durable_at = received_at + chrono::Duration::milliseconds(5);
+        let mut frame = recovery_frame(
+            MarketFeedKind::AggTrade,
+            MarketFrameSourceV1::WebSocket,
+            br#"{"stream":"btcusdt@aggTrade","data":{"a":42,"f":1001,"l":1004,"E":1710000000000,"s":"BTCUSDT","p":"100.5","q":"2.25","m":false,"T":1710000000100}}"#.to_vec(),
+        );
+        frame.identity = Some(
+            MarketFrameIdentityV1::new(MarketFeedKind::AggTrade, "BTCUSDT", 91, 7, received_at)
+                .unwrap(),
+        );
+        frame.durable_at = durable_at;
+        frame.payload_sha256 = "a".repeat(64);
+
+        let event = parse_journaled_agg_trade(frame).unwrap();
+        let sample = agg_trade_sample_from_event(&event).unwrap();
+        let committed = sample.committed_frame.unwrap();
+        assert_eq!(committed.identity.ingress_sequence, 91);
+        assert_eq!(committed.identity.connection_generation, 7);
+        assert_eq!(committed.identity.received_at, received_at);
+        assert_eq!(committed.durable_at, durable_at);
+        assert_eq!(committed.source, MarketFrameSourceV1::WebSocket);
+        assert_eq!(committed.payload_sha256, "a".repeat(64));
     }
 
     #[test]

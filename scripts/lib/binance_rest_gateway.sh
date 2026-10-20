@@ -181,6 +181,10 @@ binance_rest_gateway_ensure() {
     return $?
   fi
   if [[ "$health_status" == "78" ]]; then
+    if [[ "${BINANCE_REST_GATEWAY_NO_REPLACE:-0}" == "1" ]]; then
+      printf '[失败] 已有共享REST网关协议不兼容；本次不替换、不发送停止信号\n' >&2
+      return 78
+    fi
     binance_rest_gateway_replace_incompatible_local || return $?
     health_status=1
   fi

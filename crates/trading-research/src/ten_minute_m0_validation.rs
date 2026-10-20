@@ -5,14 +5,14 @@ use std::{
 
 use anyhow::Context;
 use trading_core::bootstrap::iid_mean_ci_xorshift as bootstrap_mean_ci;
-use trading_core::probability_calibration::{SoftCalibrationObservation, soft_calibration_summary};
+use trading_core::probability_calibration::{soft_calibration_summary, SoftCalibrationObservation};
 use trading_core::probability_metrics::binary_log_loss;
 
 use trading_core::ten_minute_m0_validation::validate_m0_validation_state;
 pub use trading_core::ten_minute_m0_validation::{
-    M0_VALIDATION_SCHEMA_VERSION, M0ChallengerComparison, M0HistoricalEvaluationKind,
-    M0MetricSummary, M0ProbabilityReadiness, M0ScoredEvent, M0ValidationReport,
-    M0ValidationRequirements, M0ValidationStateV1,
+    M0ChallengerComparison, M0HistoricalEvaluationKind, M0MetricSummary, M0ProbabilityReadiness,
+    M0ScoredEvent, M0ValidationReport, M0ValidationRequirements, M0ValidationStateV1,
+    M0_VALIDATION_SCHEMA_VERSION,
 };
 pub use trading_infra::ten_minute_m0_artifact::load_m0_validation_state;
 

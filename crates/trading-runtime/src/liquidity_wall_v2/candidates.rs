@@ -45,6 +45,12 @@ pub struct CandidateFrameStatisticsV2 {
     cluster_gap_bps: f64,
 }
 
+impl CandidateFrameStatisticsV2 {
+    pub(super) fn peer_median_notional(&self, index: usize) -> Option<f64> {
+        self.peer_median_notionals.get(index).copied().flatten()
+    }
+}
+
 pub fn detect_wall_candidates(
     topology: &EmpiricalSideTopologyV1,
     opposite: Option<&EmpiricalSideTopologyV1>,
@@ -264,34 +270,13 @@ fn nearest_peer_notionals_into(
     limit: usize,
     peers: &mut Vec<f64>,
 ) {
-    peers.clear();
-    if levels.is_empty() || candidate_index >= levels.len() || limit == 0 {
-        return;
-    }
-    let candidate_distance = levels[candidate_index].distance_bps;
-    peers.reserve(limit.min(levels.len().saturating_sub(1)));
-    let mut left = candidate_index.checked_sub(1);
-    let mut right = candidate_index + 1;
-    while peers.len() < limit && (left.is_some() || right < levels.len()) {
-        let take_left = match (left, levels.get(right)) {
-            (Some(left_index), Some(right_level)) => {
-                let left_distance = candidate_distance - levels[left_index].distance_bps;
-                let right_distance = right_level.distance_bps - candidate_distance;
-                left_distance <= right_distance
-            }
-            (Some(_), None) => true,
-            (None, Some(_)) => false,
-            (None, None) => break,
-        };
-        if take_left {
-            let index = left.expect("left peer exists");
-            peers.push(levels[index].notional_usdt);
-            left = index.checked_sub(1);
-        } else {
-            peers.push(levels[right].notional_usdt);
-            right += 1;
-        }
-    }
+    trading_core::liquidity_candidates_v3::nearest_price_peer_notionals_into(
+        levels.len(),
+        candidate_index,
+        limit,
+        |i| (levels[i].distance_bps, levels[i].notional_usdt),
+        peers,
+    );
 }
 
 fn quantile(values: &[f64], requested: f64) -> f64 {
@@ -304,27 +289,7 @@ fn quantile_in_place(values: &mut [f64], requested: f64) -> f64 {
 }
 
 fn linear_quantile_select(values: &mut [f64], requested: f64) -> f64 {
-    if values.is_empty() {
-        return 0.0;
-    }
-    if values.len() == 1 {
-        return values[0];
-    }
-    let position = requested.clamp(0.0, 1.0) * (values.len() - 1) as f64;
-    let lower = position.floor() as usize;
-    let upper = position.ceil() as usize;
-    let weight = position - lower as f64;
-    let (_, lower_value, higher_values) = values.select_nth_unstable_by(lower, f64::total_cmp);
-    let lower_value = *lower_value;
-    if lower == upper {
-        return lower_value;
-    }
-    let upper_value = higher_values
-        .iter()
-        .min_by(|left, right| left.total_cmp(right))
-        .copied()
-        .unwrap_or(lower_value);
-    lower_value * (1.0 - weight) + upper_value * weight
+    trading_core::liquidity_candidates_v3::linear_peer_quantile(values, requested)
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@ use std::{
     path::Path,
 };
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use trading_infra::process_lock::RecoverablePidLock;
@@ -14,12 +14,12 @@ mod persistence;
 use persistence::append_terminal_events;
 
 use super::dataset::{
-    EXPECTED_MARKOUT_SCHEMA, EXPECTED_MICROSTRUCTURE_SCHEMA, csv_field, csv_indexes, parse_bool,
-    parse_timestamp_ms, split_csv_line,
+    csv_field, csv_indexes, parse_bool, parse_timestamp_ms, split_csv_line,
+    EXPECTED_MARKOUT_SCHEMA, EXPECTED_MICROSTRUCTURE_SCHEMA,
 };
 use super::{
-    FrozenM2ProbabilityModel, M2Candidate, M2DatasetRow, load_m2_future_state, load_m2_model,
-    predict_m2_probability, validate_m2_model,
+    load_m2_future_state, load_m2_model, predict_m2_probability, validate_m2_model,
+    FrozenM2ProbabilityModel, M2Candidate, M2DatasetRow,
 };
 
 const MAX_SNAPSHOT_AGE_MS: i64 = 2_000;

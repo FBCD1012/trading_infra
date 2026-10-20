@@ -5,10 +5,10 @@ use std::{
 };
 
 use super::{
-    M2Candidate, M2FutureEvent, M2ProbabilityMetrics, load_m2_future_state, m2_probability_metrics,
+    load_m2_future_state, m2_probability_metrics, M2Candidate, M2FutureEvent, M2ProbabilityMetrics,
 };
 use crate::oos_kernel::{canonical_serialized_bytes, sha256_prefixed};
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use trading_core::probability_math::sigmoid_clamped_35 as sigmoid;

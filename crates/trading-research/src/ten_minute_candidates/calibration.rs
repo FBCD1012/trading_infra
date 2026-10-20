@@ -123,8 +123,8 @@ mod tests {
 
     use crate::ten_minute_candidates::{
         calibration::{
-            CalibrationRequirements, CalibrationStatus, MarketSession,
-            evaluate_calibration_readiness,
+            evaluate_calibration_readiness, CalibrationRequirements, CalibrationStatus,
+            MarketSession,
         },
         features::{CandidateFeature, CandidateObservation, FeatureValue},
     };
@@ -165,12 +165,10 @@ mod tests {
         assert_eq!(readiness.status, CalibrationStatus::Provisional);
         assert!(readiness.blockers.iter().any(|value| value == "events<300"));
         assert!(readiness.blockers.iter().any(|value| value == "span<72h"));
-        assert!(
-            readiness
-                .blockers
-                .iter()
-                .any(|value| value.starts_with("session:"))
-        );
+        assert!(readiness
+            .blockers
+            .iter()
+            .any(|value| value.starts_with("session:")));
     }
 
     #[test]

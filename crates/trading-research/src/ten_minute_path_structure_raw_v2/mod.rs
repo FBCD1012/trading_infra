@@ -1,11 +1,10 @@
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use serde::{Deserialize, Serialize};
 use trading_core::path_structure_raw_v2::{
-    PATH_STRUCTURE_RAW_SCHEMA_V2, PathStructureRawLabelPolicyV2, PathStructureRawObservationV2,
-    PathStructureRawSettlementV2, PathStructureRawTrajectoryPointV2,
-    derive_raw_path_structure_labels,
+    derive_raw_path_structure_labels, PathStructureRawLabelPolicyV2, PathStructureRawObservationV2,
+    PathStructureRawSettlementV2, PathStructureRawTrajectoryPointV2, PATH_STRUCTURE_RAW_SCHEMA_V2,
 };
 use trading_infra::storage::{
     atomic_json,

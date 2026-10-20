@@ -1,6 +1,6 @@
 //! Causal failed-retest episode protocol for research-only Future OOS.
 
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs::{self, File, OpenOptions},
@@ -2359,17 +2359,15 @@ mod tests {
                 .unwrap();
             assert_eq!(checkpoint.state, expected_state);
             ids.push(checkpoint.checkpoint_id);
-            assert!(
-                tracker
-                    .observe(
-                        FailedRetestEvidenceTierV1::DynamicWall,
-                        &facts,
-                        &limits,
-                        None,
-                    )
-                    .unwrap()
-                    .is_none()
-            );
+            assert!(tracker
+                .observe(
+                    FailedRetestEvidenceTierV1::DynamicWall,
+                    &facts,
+                    &limits,
+                    None,
+                )
+                .unwrap()
+                .is_none());
         }
         ids.sort();
         ids.dedup();
@@ -2480,11 +2478,9 @@ mod tests {
             aggressive_trade(102, 3_000, 100.00, 400.0, false),
         ];
 
-        assert!(
-            detect_event_shock(&events, 3_000, &thresholds())
-                .unwrap()
-                .is_none()
-        );
+        assert!(detect_event_shock(&events, 3_000, &thresholds())
+            .unwrap()
+            .is_none());
     }
 
     #[test]
@@ -2566,15 +2562,13 @@ mod tests {
         let checkpoint = first_checkpoint();
         let target_ms = checkpoint.observed_at_ms + 600_000;
         let events = vec![trade(100, target_ms - 3_001, 102.0)];
-        assert!(
-            settle_checkpoint(
-                &checkpoint,
-                RecoveryDirection::Up,
-                &events,
-                target_ms + 1_000,
-            )
-            .is_err()
-        );
+        assert!(settle_checkpoint(
+            &checkpoint,
+            RecoveryDirection::Up,
+            &events,
+            target_ms + 1_000,
+        )
+        .is_err());
     }
 
     #[test]
@@ -3015,15 +3009,13 @@ mod tests {
 
     #[test]
     fn untriggered_shock_cannot_seed_episode() {
-        assert!(
-            seed_tracker_from_shock(
-                &shock_observation(false),
-                &[trade(10, 116_000, 100.0), trade(11, 120_000, 99.95),],
-                "a".repeat(64),
-                "build-1".into(),
-            )
-            .is_err()
-        );
+        assert!(seed_tracker_from_shock(
+            &shock_observation(false),
+            &[trade(10, 116_000, 100.0), trade(11, 120_000, 99.95),],
+            "a".repeat(64),
+            "build-1".into(),
+        )
+        .is_err());
     }
 
     #[test]

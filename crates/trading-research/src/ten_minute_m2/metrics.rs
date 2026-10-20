@@ -4,7 +4,7 @@ use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 
 use crate::probability_metrics::{
-    BinaryForecastObservation, ProbabilityMetricPolicy, probability_diagnostics,
+    probability_diagnostics, BinaryForecastObservation, ProbabilityMetricPolicy,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

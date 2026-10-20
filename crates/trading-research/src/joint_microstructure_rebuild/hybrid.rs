@@ -4,12 +4,12 @@ use super::{
 };
 use crate::{
     fixed_joint_oos::FrozenJoint,
-    raw_joint_model::{Window, sha},
+    raw_joint_model::{sha, Window},
     raw_path_model::PhaseRow,
     ten_minute_path_risk_v2::project_non_crossing_quantiles,
 };
-use anyhow::{Context, Result, ensure};
-use serde_json::{Value, json};
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -331,17 +331,15 @@ pub fn build(
         })();
         match result {
             Ok(mut r) => {
-                r["recorder_rejections"] = json!(
-                    rejects
-                        .iter()
-                        .filter(|r| {
-                            [120000, 180000].iter().any(|phase| {
-                                r["event_id"].as_str()
-                                    == Some(&format!("shock-oos:BTCUSDT:{start}:{phase}"))
-                            })
+                r["recorder_rejections"] = json!(rejects
+                    .iter()
+                    .filter(|r| {
+                        [120000, 180000].iter().any(|phase| {
+                            r["event_id"].as_str()
+                                == Some(&format!("shock-oos:BTCUSDT:{start}:{phase}"))
                         })
-                        .collect::<Vec<_>>()
-                );
+                    })
+                    .collect::<Vec<_>>());
                 rows.push(r);
             }
             Err(e) => *window_rejections.entry(e.to_string()).or_default() += 1,

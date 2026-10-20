@@ -105,7 +105,57 @@ pub struct LiquidityVacuumRegionV1 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WallBookPresenceV1 {
+    pub observed_at_ms: i64,
+    pub depth_update_id: u64,
+    pub visible: bool,
+    pub qualified_as_wall: bool,
+}
+
+/// Descriptive depth scales, independent of wall qualification. None on legacy
+/// producers is unknown evidence, never a zero-depth observation.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NearBookEvidenceV1 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_admission: Option<crate::liquidity_candidates_v3::LiquidityCandidateEvidenceV3>,
+    pub schema_version: String,
+    pub observed_at_ms: i64,
+    pub depth_update_id: u64,
+    pub reference_mid_price: f64,
+    pub bid: NearBookSideV1,
+    pub ask: NearBookSideV1,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NearBookSideV1 {
+    pub observed_extent_bps: f64,
+    pub bands: Vec<NearBookBandV1>,
+    pub largest_levels: Vec<NearBookLevelV1>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NearBookBandV1 {
+    pub radius_bps: f64,
+    /// None until a certified snapshot boundary is propagated. The furthest
+    /// observed delta alone does not prove complete coverage of the interval.
+    pub coverage_complete: Option<bool>,
+    pub level_count: usize,
+    pub quantity: f64,
+    pub notional_usdt: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NearBookLevelV1 {
+    pub price: f64,
+    pub distance_bps: f64,
+    pub quantity: f64,
+    pub notional_usdt: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WallObservationV2 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub book_presence: Option<WallBookPresenceV1>,
     pub wall_id: String,
     pub observed_at: DateTime<Utc>,
     pub side: LiquiditySide,
@@ -159,6 +209,10 @@ impl WallObservationV2 {
 
     pub fn confirms_liquidity_for_downstream(&self) -> bool {
         self.evidence_complete_for_downstream()
+            && self
+                .book_presence
+                .as_ref()
+                .is_none_or(|p| p.visible && p.qualified_as_wall)
             && matches!(
                 self.interpretation,
                 WallInterpretationV2::ConfirmedLiquidity
@@ -186,8 +240,45 @@ pub struct WallLifecycleEventV2 {
     pub observation: WallObservationV2,
 }
 
+/// As-of local processing evidence bound to the ordered wall worker's trade
+/// frontier. It does not certify remote silence or complete trade attribution.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WallTradeInputV1 {
+    pub schema_version: String,
+    pub applied_trade_id: Option<u64>,
+    pub transport: crate::liquidity_service::AggTradeTransportV1,
+}
+
+impl WallTradeInputV1 {
+    pub fn locally_caught_up_at(&self, now_ms: i64) -> bool {
+        let t = &self.transport;
+        self.schema_version == "wall_trade_input.v1"
+            && t.schema_version == "agg_trade_transport.v1"
+            && t.connected
+            && t.outage_started_ms.is_none()
+            && t.observed_at_ms > 0
+            && t.observed_at_ms <= now_ms
+            && now_ms.saturating_sub(t.observed_at_ms) <= 2_000
+            && t.ingestion.as_ref().is_some_and(|i| {
+                i.observed_at_ms > 0
+                    && i.observed_at_ms <= t.observed_at_ms
+                    && t.connected_at_ms
+                        .is_some_and(|c| c > 0 && c <= i.observed_at_ms)
+                    && i.caught_up(now_ms, self.applied_trade_id)
+            })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LiquidityApiSnapshotV2 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trade_input: Option<WallTradeInputV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adaptive_depth: Option<crate::adaptive_depth::AdaptiveDepthV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aggregate_depth: Option<crate::range_depth::RangeDepthV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near_book: Option<NearBookEvidenceV1>,
     pub schema_version: String,
     pub generated_at: DateTime<Utc>,
     pub symbol: String,

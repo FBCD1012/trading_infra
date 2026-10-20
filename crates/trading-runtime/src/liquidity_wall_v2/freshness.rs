@@ -28,6 +28,8 @@ pub(crate) fn age_cached_snapshot(
 }
 
 pub(crate) fn invalidate_snapshot(snapshot: &mut LiquidityApiSnapshotV2) {
+    snapshot.trade_input = None;
+    snapshot.aggregate_depth = None;
     snapshot.warmed_up = false;
     for wall in &mut snapshot.walls {
         wall.sources_fresh = false;
@@ -73,5 +75,25 @@ mod tests {
         let aged = age_cached_snapshot(snapshot(), 999, 1_000);
         assert!(!aged.warmed_up);
         assert_eq!(aged.depth_age_ms, None);
+    }
+
+    #[test]
+    fn invalidated_cached_generation_cannot_expose_certified_aggregate_depth() {
+        let mut cached = snapshot();
+        cached.aggregate_depth = trading_core::range_depth::RangeDepthV1::from_book(
+            2,
+            1_000,
+            990,
+            Some(trading_core::range_depth::SnapshotDepthCoverageV1 {
+                snapshot_update_id: 1,
+                bid_floor_price: 98.0,
+                ask_ceiling_price: 102.0,
+            }),
+            [(99.99, 1.0), (98.0, 1.0)],
+            [(100.01, 1.0), (102.0, 1.0)],
+        );
+        assert!(cached.aggregate_depth.is_some());
+        invalidate_snapshot(&mut cached);
+        assert!(cached.aggregate_depth.is_none());
     }
 }

@@ -1,13 +1,13 @@
 //! Frozen historical direction bases + frozen latest RAW Path. No base fitting.
 use crate::{
-    raw_joint_model::{Evidence, Window, fit_logistic, load_windows, probability_metrics, sha},
+    raw_joint_model::{fit_logistic, load_windows, probability_metrics, sha, Evidence, Window},
     raw_path_model::FEATURE_NAMES,
-    ten_minute_m2::{FrozenM2ProbabilityModel, M2Candidate, load_m2_model, validate_m2_model},
-    ten_minute_path_risk_v2::{QuantileBoostModel, project_non_crossing_quantiles},
+    ten_minute_m2::{load_m2_model, validate_m2_model, FrozenM2ProbabilityModel, M2Candidate},
+    ten_minute_path_risk_v2::{project_non_crossing_quantiles, QuantileBoostModel},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
@@ -15,12 +15,12 @@ use std::{
     path::Path,
 };
 use trading_core::{
-    logistic_training::{LogisticTrainingConfig, fit_weighted_logistic},
+    logistic_training::{fit_weighted_logistic, LogisticTrainingConfig},
     path_structure_raw_v2::PathStructureRawObservationV2,
     probability_math::sigmoid_clamped_35,
     probability_metrics::fit_compatible_platt,
     raw_joint_probability::{
-        Calibrator, LogisticModel, fusion_feature_names, fusion_features, logit, path_features,
+        fusion_feature_names, fusion_features, logit, path_features, Calibrator, LogisticModel,
     },
 };
 use trading_infra::{
@@ -702,7 +702,7 @@ mod tests {
     use crate::{
         raw_path_model::PhaseRow,
         ten_minute_m2::{
-            M2_MODEL_SCHEMA_VERSION, M2Candidate, M2ModelState, M2ModelTrainingSummary,
+            M2Candidate, M2ModelState, M2ModelTrainingSummary, M2_MODEL_SCHEMA_VERSION,
         },
     };
     fn fixture() -> (FrozenM2ProbabilityModel, Window) {

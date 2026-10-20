@@ -5,10 +5,18 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT_DIR/scripts/lib/process_tree.sh"
 source "$ROOT_DIR/scripts/lib/binance_rest_gateway.sh"
 source "$ROOT_DIR/scripts/lib/shock_oos_supervisor.sh"
+source "$ROOT_DIR/scripts/lib/shock_oos_lease.sh"
 RUNTIME_ROOT="${TRADING_RUNTIME_ROOT:-/Users/dongqing/trading_system}"
 export TRADING_RUNTIME_ROOT="$RUNTIME_ROOT"
 export TRADING_SESSION_ID="${TRADING_SESSION_ID:-shock-oos-$(date -u +%Y%m%dT%H%M%SZ)-$$-${RANDOM}}"
 export TRADING_OBSERVABILITY_TERMINAL=0
+VALIDATE_ONLY=0
+case "${1:-}" in
+  --validate-only) VALIDATE_ONLY=1; shift ;;
+  "") ;;
+  *) printf '[失败] 不支持的参数: %s\n' "$1" >&2; exit 2 ;;
+esac
+[[ $# == 0 ]] || exit 2
 
 ARTIFACT="${SHOCK_OOS_ARTIFACT:-$RUNTIME_ROOT/artifacts/research_runs/shock_response_exhaustion_20260618_0916_03/frozen_exhaustion_candidate_v2.json}"
 OUTPUT_DIR="${SHOCK_OOS_OUTPUT_DIR:-$RUNTIME_ROOT/logs/shock_candidate_future_oos_v3}"
@@ -50,8 +58,12 @@ cleanup() {
   [[ -z "$SUPERVISOR_PID" ]] || cleanup_pids+=("$SUPERVISOR_PID")
   if ((LIQUIDITY_OWNED == 1)) && [[ -n "$LIQUIDITY_PID" ]]; then cleanup_pids+=("$LIQUIDITY_PID"); fi
   if ((${#cleanup_pids[@]} > 0)); then
-    arm_force_cleanup_on_second_signal "${cleanup_pids[@]}"
-    stop_process_trees_parallel 30 "${cleanup_pids[@]}"
+    if [[ "${PROCESS_STOP_FORCE:-1}" != 0 ]]; then
+      arm_force_cleanup_on_second_signal "${cleanup_pids[@]}"
+    fi
+    if ! stop_process_trees_parallel 30 "${cleanup_pids[@]}"; then
+      case "$status" in 0|130|143) status=1 ;; esac
+    fi
   fi
   binance_rest_gateway_stop_owned
   exit "$status"
@@ -59,13 +71,20 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
 
+# Read-only collision detection precedes any history replay or service start.
+python3 "$ROOT_DIR/scripts/lib/shock_oos_lease.py" check "$OUTPUT_DIR" "$SHOCK_OOS_SUPERVISOR_DIR"
+
 [[ -f "$ARTIFACT" ]] || { printf '[失败] 冻结候选不存在: %s\n' "$ARTIFACT" >&2; exit 78; }
 [[ -f "$FAILED_RETEST_THRESHOLDS" ]] || { printf '[失败] FailedRetest冻结阈值不存在: %s\n' "$FAILED_RETEST_THRESHOLDS" >&2; exit 78; }
 [[ -f "$CONFIG_PATH" ]] || { printf '[失败] 配置不存在: %s\n' "$CONFIG_PATH" >&2; exit 78; }
 [[ -x "$LIQUIDITY_BINARY" ]] || { printf '[失败] Liquidity二进制不存在: %s\n' "$LIQUIDITY_BINARY" >&2; exit 78; }
 [[ -x "$OOS_BINARY" ]] || { printf '[失败] OOS二进制不存在: %s\n' "$OOS_BINARY" >&2; exit 78; }
 [[ -x "$SHOCK_OOS_SUPERVISOR_BINARY" ]] || { printf '[失败] OOS质量监督器不存在: %s\n' "$SHOCK_OOS_SUPERVISOR_BINARY" >&2; exit 78; }
+if ((VALIDATE_ONLY == 0)); then
+  shock_oos_acquire_launcher_lease "$OUTPUT_DIR" "$SHOCK_OOS_SUPERVISOR_DIR"
+fi
 if [[ ! -f "$FAILED_RETEST_HISTORY_REPORT" ]]; then
+  ((VALIDATE_ONLY == 0)) || { printf '[失败] 历史报告缺失；只读校验不执行重算\n' >&2; exit 78; }
   [[ ! -e "$FAILED_RETEST_HISTORY_OUTPUT_DIR" ]] || { printf '[失败] V6历史重算目录不完整: %s\n' "$FAILED_RETEST_HISTORY_OUTPUT_DIR" >&2; exit 78; }
   [[ -x "$HISTORY_REPLAY_BINARY" ]] || { printf '[失败] V6历史重算二进制不存在: %s\n' "$HISTORY_REPLAY_BINARY" >&2; exit 78; }
   [[ -f "$FAILED_RETEST_HISTORY_SOURCE_V5_DIR/episodes.jsonl" ]] || { printf '[失败] V5事件源不存在: %s\n' "$FAILED_RETEST_HISTORY_SOURCE_V5_DIR" >&2; exit 78; }
@@ -86,16 +105,19 @@ OOS_ARGS=(
   --failed-retest-history-report "$FAILED_RETEST_HISTORY_REPORT"
   --supervisor-status-path "$SHOCK_OOS_SUPERVISOR_STATUS"
 )
+OOS_ARGS+=(--continuous-collection-report "${SHOCK_OOS_CONTINUOUS_REPORT:-$RUNTIME_ROOT/logs/continuous_depth_collection_v3/continuous_depth/report.json}")
 if ! "$OOS_BINARY" "${OOS_ARGS[@]}" --validate-only; then
   printf '[失败] OOS配置或身份不兼容；行情进程尚未启动，旧数据保持只读\n' >&2
   exit 78
 fi
 
+((VALIDATE_ONLY == 0)) || exit 0
+
 wait_for_binance_rest_gateway() {
   local gateway_status=0 deadline_sec now_sec remaining initial_remaining="" waited="0"
   while true; do
     gateway_status=0
-    binance_rest_gateway_ensure "$CONFIG_PATH" "$STARTUP_TIMEOUT_SEC" || gateway_status=$?
+    binance_rest_gateway_ensure "$CONFIG_PATH" "$STARTUP_TIMEOUT_SEC" 8>&- 9>&- || gateway_status=$?
     if [[ "$gateway_status" == "0" ]]; then
       if [[ "$waited" == "1" ]]; then
         [[ ! -t 2 ]] || printf '\r\033[2K' >&2
@@ -143,7 +165,7 @@ source_endpoint_available() {
 start_owned_liquidity() {
   mkdir -p "$(dirname "$UPSTREAM_LOG")"
   TRADING_RUNTIME_ROOT="$RUNTIME_ROOT" BINANCE_REST_GATEWAY_URL="$BINANCE_REST_GATEWAY_URL" BINANCE_REST_CALLER_ID="shock-oos-liquidity" \
-    "$LIQUIDITY_BINARY" liquidity-serve --config "$CONFIG_PATH" --bind "$BIND_ADDR" --interval-ms 500 >"$UPSTREAM_LOG" 2>&1 &
+    "$LIQUIDITY_BINARY" liquidity-serve --config "$CONFIG_PATH" --bind "$BIND_ADDR" --interval-ms 500 >"$UPSTREAM_LOG" 2>&1 8>&- 9>&- &
   LIQUIDITY_PID=$!; LIQUIDITY_OWNED=1
   LIQUIDITY_STARTED_AT_SEC=$SECONDS
   printf '[启动] 五流行情与Raw Tape事实源 · pid=%s\n' "$LIQUIDITY_PID"
@@ -160,14 +182,14 @@ start_health_supervisor() {
     --output-path "$SHOCK_OOS_SUPERVISOR_STATUS" \
     --degraded-grace-ms "$SHOCK_OOS_DEGRADED_GRACE_MS" \
     --recovery-stable-ms "$SHOCK_OOS_RECOVERY_STABLE_MS" \
-    --watch --interval-ms 1000 >"$SUPERVISOR_LOG" 2>&1 &
+    --watch --interval-ms 1000 >"$SUPERVISOR_LOG" 2>&1 8>&- 9>&- &
   SUPERVISOR_PID=$!
   SUPERVISOR_STARTED_AT_SEC=$SECONDS
   printf '[启动] OOS质量监督器 · pid=%s\n' "$SUPERVISOR_PID"
 }
 
 start_oos() {
-  "$OOS_BINARY" "${OOS_ARGS[@]}" --liquidity-url "$SNAPSHOT_URL" &
+  "$OOS_BINARY" "${OOS_ARGS[@]}" --liquidity-url "$SNAPSHOT_URL" 8>&- 9>&- &
   OOS_PID=$!
   OOS_STARTED_AT_SEC=$SECONDS
   printf '[启动] 多链CLI已启动 · pid=%s · 门禁关闭时冻结样本准入\n' "$OOS_PID"

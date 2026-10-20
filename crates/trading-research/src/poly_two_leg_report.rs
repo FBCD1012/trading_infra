@@ -6,7 +6,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use trading_core::bootstrap::iid_mean_ci_lcg_round;
@@ -17,7 +17,7 @@ use trading_core::{
 };
 
 use crate::poly_two_leg_benchmark::{
-    FusionBenchmarkExample, FusionBenchmarkFeaturesV1, fit_logistic_benchmark,
+    fit_logistic_benchmark, FusionBenchmarkExample, FusionBenchmarkFeaturesV1,
 };
 use trading_infra::storage::csv::parse_line;
 

@@ -10,7 +10,7 @@ use serde_json::Value;
 use trading_core::{governance::GovernanceThresholds, strategy_risk::StrategyOutcome};
 use trading_infra::{feed_slo::FeedSloSummary, settlement::SettlementHealth, storage::atomic_json};
 
-use crate::ops_report::{OpsReport, OpsReportInput, build_ops_report};
+use crate::ops_report::{build_ops_report, OpsReport, OpsReportInput};
 
 #[derive(Debug, Clone)]
 pub struct DailyReportInput {

@@ -1492,6 +1492,15 @@ pub fn init_observability(
 }
 
 pub fn init_process_observability(service: impl Into<String>) -> Result<ObservabilityGuard> {
+    init_process_observability_with_settings(service, |_| {})
+}
+
+/// Apply process-specific presentation settings after the standard environment
+/// settings, without changing the process environment or disabling durable Trace.
+pub fn init_process_observability_with_settings(
+    service: impl Into<String>,
+    configure: impl FnOnce(&mut ObservabilitySettings),
+) -> Result<ObservabilityGuard> {
     let mut settings = ObservabilitySettings::default();
     settings.directory = std::env::var_os("TRADING_OBSERVABILITY_DIR")
         .map(PathBuf::from)
@@ -1507,6 +1516,7 @@ pub fn init_process_observability(service: impl Into<String>) -> Result<Observab
     if std::env::var("TRADING_OBSERVABILITY_TERMINAL").as_deref() == Ok("0") {
         settings.terminal_enabled = false;
     }
+    configure(&mut settings);
     init_observability(settings, ProcessIdentity::from_env(service))
 }
 

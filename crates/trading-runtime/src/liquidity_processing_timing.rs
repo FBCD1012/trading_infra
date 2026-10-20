@@ -271,6 +271,7 @@ mod tests {
             exchange_event_time: Some(at(1000)),
             transaction_time: Some(at(990)),
             local_received_at: at(1013),
+            committed_frame: None,
         };
         use trading_infra::{
             binance_ws::BookTickerEvent,

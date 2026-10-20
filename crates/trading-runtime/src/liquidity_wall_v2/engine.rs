@@ -6,7 +6,8 @@ use trading_core::{
     liquidity_domain::LiquiditySide,
     liquidity_wall_v2::{
         EmpiricalLiquiditySegmentV1, LiquidityApiSnapshotV2, LiquidityVacuumRegionV1,
-        WallEvidenceReasonV2, WallInterpretationV2, WallLifecycleStateV2, WallObservationV2,
+        NearBookEvidenceV1, WallBookPresenceV1, WallEvidenceReasonV2, WallInterpretationV2,
+        WallLifecycleStateV2, WallObservationV2,
     },
 };
 use trading_infra::liquidity_wall_topology_v2::TopologyDerivationContextV2;
@@ -16,7 +17,10 @@ use super::{
         AttributionDataQualityV2, AttributionResultV2, ExecutionEvidenceV1,
         ProvisionalDepthRemovalV2, attribute_depth_removal,
     },
-    candidates::{WallCandidatePolicyV2, WallCandidateV2, detect_wall_candidates},
+    candidates::{
+        WallCandidatePolicyV2, WallCandidateV2, detect_wall_candidates_with_statistics,
+        prepare_candidate_statistics,
+    },
     lifecycle::{
         AttributionCompletionV2, WallLifecycleFactsV2, WallLifecyclePolicyV2,
         evaluate_wall_lifecycle,
@@ -152,6 +156,9 @@ pub struct WallDepthFrameV2 {
 
 #[derive(Debug, Clone, Default)]
 pub struct WallEngineSnapshotV2 {
+    pub adaptive_depth: Option<trading_core::adaptive_depth::AdaptiveDepthV1>,
+    pub aggregate_depth: Option<trading_core::range_depth::RangeDepthV1>,
+    pub near_book: Option<NearBookEvidenceV1>,
     pub warmed_up: bool,
     pub depth_sequence_continuous: bool,
     pub depth_age_ms: Option<i64>,
@@ -181,6 +188,10 @@ impl WallEngineSnapshotV2 {
             .single()
             .unwrap_or_else(Utc::now);
         LiquidityApiSnapshotV2 {
+            trade_input: None,
+            adaptive_depth: self.adaptive_depth.clone(),
+            aggregate_depth: self.aggregate_depth.clone(),
+            near_book: self.near_book.clone(),
             schema_version: "liquidity_api_snapshot.v2".into(),
             generated_at,
             symbol: symbol.into(),
@@ -220,6 +231,7 @@ struct TrackedWall {
     candidate: WallCandidateV2,
     first_seen_ms: i64,
     last_seen_ms: i64,
+    last_qualified_ms: i64,
     first_update_id: u64,
     last_update_id: u64,
     min_quantity: f64,
@@ -237,6 +249,7 @@ struct TrackedWall {
     moved_count: u32,
     consecutive_updates: u32,
     currently_visible: bool,
+    currently_qualified: bool,
     current_quantity: f64,
     current_notional: f64,
     matched_trade_quantity: f64,
@@ -272,6 +285,7 @@ impl TrackedWall {
             candidate,
             first_seen_ms: observed_at_ms,
             last_seen_ms: observed_at_ms,
+            last_qualified_ms: observed_at_ms,
             first_update_id: update_id,
             last_update_id: update_id,
             added_quantity: 0.0,
@@ -281,6 +295,7 @@ impl TrackedWall {
             moved_count: 0,
             consecutive_updates: 1,
             currently_visible: true,
+            currently_qualified: true,
             current_quantity,
             current_notional,
             matched_trade_quantity: 0.0,
@@ -331,6 +346,7 @@ impl TrackedWall {
         self.last_seen_ms = observed_at_ms;
         self.consecutive_updates = self.consecutive_updates.saturating_add(1);
         self.currently_visible = true;
+        self.currently_qualified = true;
     }
 }
 
@@ -341,6 +357,12 @@ struct PendingWallRemovalV2 {
 }
 
 pub struct LiquidityWallV2Engine {
+    adaptive_quality_epoch: u64,
+    adaptive_local_clock: trading_core::adaptive_depth::LocalDepthClockV1,
+    last_adaptive_received_at_ms: Option<i64>,
+    last_adaptive_event_at_ms: Option<i64>,
+    adaptive_depth: Option<trading_core::adaptive_depth::AdaptiveDepthV1>,
+    aggregate_depth: Option<trading_core::range_depth::RangeDepthV1>,
     last_compute: WallDepthComputeTimings,
     policy: LiquidityWallV2EnginePolicy,
     healthy_since_ms: Option<i64>,
@@ -354,6 +376,7 @@ pub struct LiquidityWallV2Engine {
     book_ticker_age_ms: Option<i64>,
     agg_trade_age_ms: Option<i64>,
     topology_observed_at_ms: Option<i64>,
+    near_book: Option<NearBookEvidenceV1>,
     bid_topology: Option<EmpiricalSideTopologyV1>,
     ask_topology: Option<EmpiricalSideTopologyV1>,
     tracked_vacuums: Vec<TrackedVacuum>,
@@ -426,6 +449,12 @@ impl LiquidityWallV2Engine {
 
     pub fn new(policy: LiquidityWallV2EnginePolicy) -> Self {
         Self {
+            aggregate_depth: None,
+            adaptive_depth: None,
+            adaptive_quality_epoch: 0,
+            adaptive_local_clock: Default::default(),
+            last_adaptive_received_at_ms: None,
+            last_adaptive_event_at_ms: None,
             last_compute: Default::default(),
             policy,
             healthy_since_ms: None,
@@ -439,6 +468,7 @@ impl LiquidityWallV2Engine {
             book_ticker_age_ms: None,
             agg_trade_age_ms: None,
             topology_observed_at_ms: None,
+            near_book: None,
             bid_topology: None,
             ask_topology: None,
             tracked_vacuums: Vec::new(),
@@ -462,22 +492,170 @@ impl LiquidityWallV2Engine {
         self.observe_depth_internal(frame, checked_at_ms, true);
     }
 
+    /// Add independently certified cumulative depth without changing wall inputs.
+    pub fn observe_depth_with_coverage_at(
+        &mut self,
+        frame: WallDepthFrameV2,
+        checked_at_ms: i64,
+        exchange_event_at_ms: Option<i64>,
+        coverage: Option<trading_core::range_depth::SnapshotDepthCoverageV1>,
+    ) {
+        let aggregate = {
+            let _stage = trading_infra::observability::compute::DiagnosticStage::start(
+                "depth.range_aggregate",
+                None,
+            );
+            if frame.depth_sequence_continuous && checked_at_ms >= frame.observed_at_ms {
+                exchange_event_at_ms.and_then(|event_ms| {
+                    trading_core::range_depth::RangeDepthV1::from_book(
+                        frame.update_id,
+                        frame.observed_at_ms,
+                        event_ms,
+                        coverage,
+                        frame.bids.iter().copied(),
+                        frame.asks.iter().copied(),
+                    )
+                })
+            } else {
+                None
+            }
+        };
+        let adaptive = {
+            let _stage = trading_infra::observability::compute::DiagnosticStage::start(
+                "depth.adaptive_aggregate",
+                None,
+            );
+            if aggregate.is_none()
+                || exchange_event_at_ms.is_none_or(|event| {
+                    trading_core::adaptive_depth::clock_quality_barrier(
+                        self.last_adaptive_event_at_ms,
+                        frame.observed_at_ms,
+                        event,
+                    )
+                })
+            {
+                self.adaptive_quality_epoch = self.adaptive_quality_epoch.saturating_add(1);
+            }
+            // Different machines' clocks do not prove receipt causality.
+            // Keep the old epoch above intact for frozen models/replay. The
+            // collection epoch tracks actual local/sequence/time regressions.
+            if aggregate.is_none()
+                || frame.observed_at_ms <= 0
+                || checked_at_ms.saturating_sub(frame.observed_at_ms)
+                    > trading_core::adaptive_depth::MAX_FEATURE_AGE_MS
+                || self.last_adaptive_received_at_ms.is_some_and(|t| {
+                    frame.observed_at_ms < t
+                        || frame.observed_at_ms.saturating_sub(t)
+                            > trading_core::adaptive_depth::MAX_FEATURE_AGE_MS
+                })
+                || exchange_event_at_ms.is_none_or(|event| {
+                    event <= 0
+                        || frame.observed_at_ms.saturating_sub(event)
+                            > trading_core::adaptive_depth::MAX_FEATURE_AGE_MS
+                        || checked_at_ms.saturating_sub(event)
+                            > trading_core::adaptive_depth::MAX_FEATURE_AGE_MS
+                        || self.last_adaptive_event_at_ms.is_some_and(|t| event < t)
+                })
+            {
+                self.adaptive_local_clock.quality_epoch =
+                    self.adaptive_local_clock.quality_epoch.saturating_add(1);
+            }
+            if let Some(event) = exchange_event_at_ms.filter(|&e| e > frame.observed_at_ms) {
+                self.adaptive_local_clock.ahead_count =
+                    self.adaptive_local_clock.ahead_count.saturating_add(1);
+                self.adaptive_local_clock.last_ahead =
+                    Some(trading_core::adaptive_depth::DepthClockPair {
+                        depth_update_id: frame.update_id,
+                        received_at_ms: frame.observed_at_ms,
+                        exchange_event_at_ms: event,
+                    });
+            }
+            self.last_adaptive_received_at_ms = Some(frame.observed_at_ms);
+            self.last_adaptive_event_at_ms = exchange_event_at_ms;
+            aggregate
+                .as_ref()
+                .and_then(|d| {
+                    trading_core::adaptive_depth::AdaptiveDepthV1::from_book(
+                        frame.update_id,
+                        frame.observed_at_ms,
+                        d.exchange_event_at_ms,
+                        coverage,
+                        frame.bids.iter().copied(),
+                        frame.asks.iter().copied(),
+                    )
+                })
+                .map(|mut d| {
+                    d.quality_epoch = self.adaptive_quality_epoch;
+                    d.local_clock = Some(self.adaptive_local_clock.clone());
+                    d
+                })
+        };
+        self.observe_depth_at(frame, checked_at_ms);
+        self.aggregate_depth = aggregate;
+        self.adaptive_depth = adaptive;
+    }
+
     fn observe_depth_internal(
         &mut self,
         mut frame: WallDepthFrameV2,
         checked_at_ms: i64,
         live: bool,
     ) {
-        if live
-            && self.last_observed_at_ms.is_some_and(|last| {
-                frame.observed_at_ms.saturating_sub(last) > self.policy.source_freshness_ms
-                    || frame.observed_at_ms < last
-            })
-        {
-            self.healthy_since_ms = None;
-            self.freshness_stale_since_ms = None;
-            self.freshness_hard_invalidated = false;
-            self.tracked_vacuums.clear();
+        self.aggregate_depth = None;
+        self.adaptive_depth = None;
+        if live {
+            let clock_regressed = self
+                .last_observed_at_ms
+                .is_some_and(|last| frame.observed_at_ms < last)
+                || self
+                    .freshness_checked_at_ms
+                    .is_some_and(|last| checked_at_ms < last);
+            if clock_regressed {
+                self.healthy_since_ms = None;
+                self.freshness_stale_since_ms = None;
+                self.freshness_hard_invalidated = false;
+                self.tracked_vacuums.clear();
+                tracing::warn!(
+                    event_code = "wall.freshness.clock_regressed",
+                    "Wall warmup reset after local clock regression"
+                );
+            } else if self.sources_fresh {
+                // A silent interval may have no depth task to run the stale
+                // branch. Infer its first stale instant from the previous
+                // facts, not from the newly arrived (possibly fresh) frame.
+                if let (Some(checked), Some(depth), Some(book)) = (
+                    self.freshness_checked_at_ms,
+                    self.depth_age_ms,
+                    self.book_ticker_age_ms,
+                ) {
+                    let stale_at = checked
+                        .saturating_add(
+                            self.policy
+                                .source_freshness_ms
+                                .saturating_sub(depth.max(book)),
+                        )
+                        .saturating_add(1);
+                    if checked_at_ms >= stale_at {
+                        self.freshness_stale_since_ms = Some(
+                            self.freshness_stale_since_ms
+                                .map_or(stale_at, |old| old.min(stale_at)),
+                        );
+                    }
+                }
+            }
+            if let Some(last) = self.last_observed_at_ms
+                && frame.observed_at_ms.saturating_sub(last) > self.policy.source_freshness_ms
+            {
+                // Do not claim persistent vacuum observations across a pause.
+                // Sequence/attribution validity is checked independently below.
+                self.tracked_vacuums.clear();
+                tracing::info!(
+                    event_code = "wall.freshness.receipt_gap",
+                    receipt_gap_ms = frame.observed_at_ms.saturating_sub(last),
+                    depth_sequence_continuous = frame.depth_sequence_continuous,
+                    "Depth receipt pause evaluated against bounded freshness retention"
+                );
+            }
         }
         let elapsed = checked_at_ms.saturating_sub(frame.observed_at_ms);
         frame.depth_age_ms = frame.depth_age_ms.saturating_add(elapsed);
@@ -499,6 +677,9 @@ impl LiquidityWallV2Engine {
             return;
         }
         self.sequence_continuous = true;
+        // Check expiry even when the first post-pause frame is fresh. Polling
+        // frequency must not decide whether a long outage gets a full warmup.
+        self.expire_freshness_retention(checked_at_ms);
         if self.sources_fresh {
             if let Some(stale_since_ms) = self.freshness_stale_since_ms.take() {
                 tracing::info!(
@@ -513,7 +694,7 @@ impl LiquidityWallV2Engine {
             self.healthy_since_ms.get_or_insert(frame.observed_at_ms);
         } else {
             let transient_started = self.freshness_stale_since_ms.is_none();
-            let stale_since_ms = *self.freshness_stale_since_ms.get_or_insert(checked_at_ms);
+            self.freshness_stale_since_ms.get_or_insert(checked_at_ms);
             if transient_started {
                 tracing::warn!(
                     event_code = "wall.freshness.transient_stale",
@@ -525,21 +706,7 @@ impl LiquidityWallV2Engine {
                     "Wall source freshness entered bounded retention"
                 );
             }
-            let stale_duration_ms = checked_at_ms.saturating_sub(stale_since_ms);
-            if stale_duration_ms >= self.policy.freshness_state_retention_ms
-                && !self.freshness_hard_invalidated
-            {
-                self.healthy_since_ms = None;
-                self.tracked_vacuums.clear();
-                self.freshness_hard_invalidated = true;
-                tracing::warn!(
-                    event_code = "wall.freshness.hard_stale",
-                    freshness_state = "HARD_STALE",
-                    stale_duration_ms,
-                    retention_ms = self.policy.freshness_state_retention_ms,
-                    "Wall source freshness retention expired"
-                );
-            }
+            self.expire_freshness_retention(checked_at_ms);
         }
         let attribution_started = std::time::Instant::now();
         let attribution_stage =
@@ -549,8 +716,9 @@ impl LiquidityWallV2Engine {
         // participate forever in candidate matching and snapshot projection.
         const INACTIVE_RETENTION_MS: i64 = 600_000;
         self.tracked.retain(|wall| {
-            wall.currently_visible
-                || frame.observed_at_ms.saturating_sub(wall.last_seen_ms) <= INACTIVE_RETENTION_MS
+            wall.currently_qualified
+                || frame.observed_at_ms.saturating_sub(wall.last_qualified_ms)
+                    <= INACTIVE_RETENTION_MS
                 || self
                     .pending_removals
                     .iter()
@@ -597,25 +765,50 @@ impl LiquidityWallV2Engine {
             &self.policy.topology,
             topology_due,
         );
+        self.near_book =
+            (frame.mid_price.is_finite() && frame.mid_price > 0.0).then(|| NearBookEvidenceV1 {
+                candidate_admission: None,
+                schema_version: "near_book_evidence.v1".into(),
+                observed_at_ms: frame.observed_at_ms,
+                depth_update_id: frame.update_id,
+                reference_mid_price: frame.mid_price,
+                bid: super::near_book::summarize(bids.as_ref()),
+                ask: super::near_book::summarize(asks.as_ref()),
+            });
         let topology_us = elapsed_us(topology_started);
         let topology_cpu_us = topology_cpu.elapsed_us();
         drop(topology_stage);
         let candidates_started = std::time::Instant::now();
         let candidates_stage =
             trading_infra::observability::compute::DiagnosticStage::start("wall.candidates", None);
-        let mut candidates = Vec::new();
-        if let Some(bids) = bids.as_ref() {
-            candidates.extend(detect_wall_candidates(
-                bids,
-                asks.as_ref(),
+        let bid_statistics = bids
+            .as_ref()
+            .map(|book| prepare_candidate_statistics(book, &self.policy.candidates));
+        let ask_statistics = asks
+            .as_ref()
+            .map(|book| prepare_candidate_statistics(book, &self.policy.candidates));
+        if let Some(near_book) = self.near_book.as_mut() {
+            near_book.candidate_admission = Some(super::near_book::candidate_evidence(
+                bids.as_ref().zip(bid_statistics.as_ref()),
+                asks.as_ref().zip(ask_statistics.as_ref()),
                 &self.policy.candidates,
             ));
         }
-        if let Some(asks) = asks.as_ref() {
-            candidates.extend(detect_wall_candidates(
+        let mut candidates = Vec::new();
+        if let Some((bids, statistics)) = bids.as_ref().zip(bid_statistics.as_ref()) {
+            candidates.extend(detect_wall_candidates_with_statistics(
+                bids,
+                asks.as_ref(),
+                &self.policy.candidates,
+                statistics,
+            ));
+        }
+        if let Some((asks, statistics)) = asks.as_ref().zip(ask_statistics.as_ref()) {
+            candidates.extend(detect_wall_candidates_with_statistics(
                 asks,
                 bids.as_ref(),
                 &self.policy.candidates,
+                statistics,
             ));
         }
 
@@ -632,6 +825,9 @@ impl LiquidityWallV2Engine {
             });
             if let Some(index) = existing {
                 matched[index] = true;
+                if !self.tracked[index].currently_qualified {
+                    self.tracked[index].consecutive_updates = 0;
+                }
                 let removed_quantity =
                     (self.tracked[index].current_quantity - candidate.quantity).max(0.0);
                 if removed_quantity > f64::EPSILON {
@@ -643,6 +839,7 @@ impl LiquidityWallV2Engine {
                     ));
                 }
                 self.tracked[index].observe(candidate, frame.update_id, frame.observed_at_ms);
+                self.tracked[index].last_qualified_ms = frame.observed_at_ms;
             } else {
                 self.tracked.push(TrackedWall::new(
                     candidate,
@@ -653,21 +850,51 @@ impl LiquidityWallV2Engine {
             }
         }
         for (index, wall) in self.tracked.iter_mut().enumerate() {
-            if !matched.get(index).copied().unwrap_or(false) && wall.currently_visible {
-                let residual_quantity = quantity_in_candidate_range(wall, &frame);
+            if !matched.get(index).copied().unwrap_or(false) {
+                let (residual_quantity, residual_notional) =
+                    quantity_in_candidate_range(wall, bids.as_ref(), asks.as_ref());
                 let removed_quantity = (wall.current_quantity - residual_quantity).max(0.0);
                 if removed_quantity > f64::EPSILON {
-                    removals.push(removal_for(
-                        wall,
-                        removed_quantity,
-                        frame.observed_at_ms,
-                        frame.update_id,
-                    ));
+                    if wall.candidate.inner_price.to_bits() != wall.candidate.outer_price.to_bits()
+                    {
+                        // The residual is an aggregate across prices. The legacy
+                        // matcher accepts one price, so using inner_price would
+                        // fabricate cancels for executions at the outer levels.
+                        // Keep quantity facts, but never guess this attribution.
+                        wall.attribution_unresolved = true;
+                    } else {
+                        removals.push(removal_for(
+                            wall,
+                            removed_quantity,
+                            frame.observed_at_ms,
+                            frame.update_id,
+                        ));
+                    }
                 }
-                wall.current_quantity = residual_quantity;
-                wall.current_notional = residual_quantity * wall.candidate.inner_price;
-                wall.currently_visible = false;
-                wall.disappeared_count = wall.disappeared_count.saturating_add(1);
+                if residual_quantity > f64::EPSILON {
+                    // Qualification is not physical visibility. Keep tracking
+                    // removals/refills even below the original candidate gate.
+                    let mut residual = wall.candidate.clone();
+                    residual.quantity = residual_quantity;
+                    residual.notional_usdt = residual_notional;
+                    residual.inner_distance_bps =
+                        10_000.0 * (residual.inner_price - frame.mid_price).abs() / frame.mid_price;
+                    residual.outer_distance_bps =
+                        10_000.0 * (residual.outer_price - frame.mid_price).abs() / frame.mid_price;
+                    wall.observe(residual, frame.update_id, frame.observed_at_ms);
+                } else {
+                    if wall.currently_visible {
+                        wall.disappeared_count = wall.disappeared_count.saturating_add(1);
+                    }
+                    wall.currently_visible = false;
+                    wall.current_quantity = 0.0;
+                    wall.current_notional = 0.0;
+                    wall.min_quantity = 0.0;
+                    wall.min_notional = 0.0;
+                    wall.last_update_id = frame.update_id;
+                }
+                wall.currently_qualified = false;
+                wall.consecutive_updates = 0;
             }
             wall.price_crossed_wall |= match wall.candidate.side {
                 LiquiditySide::Above => frame.mid_price >= wall.candidate.inner_price,
@@ -700,8 +927,16 @@ impl LiquidityWallV2Engine {
     }
 
     pub fn invalidate_sequence(&mut self, observed_at_ms: i64) {
+        self.adaptive_quality_epoch = self.adaptive_quality_epoch.saturating_add(1);
+        self.adaptive_local_clock.quality_epoch =
+            self.adaptive_local_clock.quality_epoch.saturating_add(1);
+        self.last_adaptive_received_at_ms = None;
+        self.last_adaptive_event_at_ms = None;
+        self.adaptive_depth = None;
+        self.aggregate_depth = None;
         self.last_observed_at_ms = Some(observed_at_ms);
         self.sequence_continuous = false;
+        self.near_book = None;
         self.healthy_since_ms = None;
         self.freshness_stale_since_ms = None;
         self.freshness_hard_invalidated = false;
@@ -710,6 +945,7 @@ impl LiquidityWallV2Engine {
                 wall.disappeared_count = wall.disappeared_count.saturating_add(1);
             }
             wall.currently_visible = false;
+            wall.currently_qualified = false;
             wall.consecutive_updates = 0;
             wall.attribution_unresolved = true;
         }
@@ -718,6 +954,13 @@ impl LiquidityWallV2Engine {
     }
 
     pub fn reset_after_reconnect(&mut self, observed_at_ms: i64) {
+        self.adaptive_quality_epoch = self.adaptive_quality_epoch.saturating_add(1);
+        self.adaptive_local_clock.quality_epoch =
+            self.adaptive_local_clock.quality_epoch.saturating_add(1);
+        self.last_adaptive_received_at_ms = None;
+        self.last_adaptive_event_at_ms = None;
+        self.adaptive_depth = None;
+        self.aggregate_depth = None;
         self.last_observed_at_ms = Some(observed_at_ms);
         self.healthy_since_ms = None;
         self.freshness_stale_since_ms = None;
@@ -729,6 +972,7 @@ impl LiquidityWallV2Engine {
         self.book_ticker_age_ms = None;
         self.agg_trade_age_ms = None;
         self.topology_observed_at_ms = None;
+        self.near_book = None;
         self.bid_topology = None;
         self.ask_topology = None;
         self.tracked_vacuums.clear();
@@ -870,6 +1114,9 @@ impl LiquidityWallV2Engine {
                 .healthy_since_ms
                 .is_some_and(|start| now_ms.saturating_sub(start) >= self.policy.warmup_ms);
         WallEngineSnapshotV2 {
+            adaptive_depth: self.adaptive_depth.clone(),
+            aggregate_depth: self.aggregate_depth.clone(),
+            near_book: self.near_book.clone(),
             warmed_up,
             depth_sequence_continuous: self.sequence_continuous,
             depth_age_ms: self.age_at(self.depth_age_ms, now_ms),
@@ -900,6 +1147,24 @@ impl LiquidityWallV2Engine {
                 .map(|wall| self.wall_observation(wall, now_ms))
                 .collect(),
             pending_attributions: self.pending_removals.len(),
+        }
+    }
+
+    fn expire_freshness_retention(&mut self, now_ms: i64) {
+        if let Some(since) = self.freshness_stale_since_ms
+            && now_ms.saturating_sub(since) >= self.policy.freshness_state_retention_ms
+            && !self.freshness_hard_invalidated
+        {
+            self.healthy_since_ms = None;
+            self.tracked_vacuums.clear();
+            self.freshness_hard_invalidated = true;
+            tracing::warn!(
+                event_code = "wall.freshness.hard_stale",
+                freshness_state = "HARD_STALE",
+                stale_duration_ms = now_ms.saturating_sub(since),
+                retention_ms = self.policy.freshness_state_retention_ms,
+                "Wall source freshness retention expired"
+            );
         }
     }
 
@@ -994,6 +1259,7 @@ impl LiquidityWallV2Engine {
             evaluate_wall_lifecycle(
                 &WallLifecycleFactsV2 {
                     relative_size_qualified: true,
+                    currently_qualified: wall.currently_qualified,
                     age_ms: now_ms.saturating_sub(wall.first_seen_ms).max(0) as u64,
                     peak_quantity: wall.peak_quantity,
                     current_quantity: wall.current_quantity,
@@ -1033,6 +1299,12 @@ impl LiquidityWallV2Engine {
             .single()
             .unwrap_or_else(Utc::now);
         WallObservationV2 {
+            book_presence: Some(WallBookPresenceV1 {
+                observed_at_ms: self.last_observed_at_ms.unwrap_or(wall.last_seen_ms),
+                depth_update_id: wall.last_update_id,
+                visible: wall.currently_visible,
+                qualified_as_wall: wall.currently_qualified,
+            }),
             wall_id: wall.wall_id.clone(),
             observed_at,
             side: wall.candidate.side,
@@ -1104,18 +1376,36 @@ fn removal_for(
     }
 }
 
-fn quantity_in_candidate_range(wall: &TrackedWall, frame: &WallDepthFrameV2) -> f64 {
+fn quantity_in_candidate_range(
+    wall: &TrackedWall,
+    bids: Option<&EmpiricalSideTopologyV1>,
+    asks: Option<&EmpiricalSideTopologyV1>,
+) -> (f64, f64) {
     let low = wall.candidate.inner_price.min(wall.candidate.outer_price);
     let high = wall.candidate.inner_price.max(wall.candidate.outer_price);
-    let levels = match wall.candidate.side {
-        LiquiditySide::Above => &frame.asks,
-        LiquiditySide::Below => &frame.bids,
+    let book = match wall.candidate.side {
+        LiquiditySide::Above => asks,
+        LiquiditySide::Below => bids,
     };
-    levels
+    let Some(book) = book else {
+        return (0.0, 0.0);
+    };
+    // Reuse sorted topology; do not scan the entire depth for every retained wall.
+    let (start, end) = match wall.candidate.side {
+        LiquiditySide::Above => (
+            book.levels.partition_point(|l| l.price < low - 1e-9),
+            book.levels.partition_point(|l| l.price <= high + 1e-9),
+        ),
+        LiquiditySide::Below => (
+            book.levels.partition_point(|l| l.price > high + 1e-9),
+            book.levels.partition_point(|l| l.price >= low - 1e-9),
+        ),
+    };
+    book.levels[start..end]
         .iter()
-        .filter(|(price, _)| *price >= low - 1e-9 && *price <= high + 1e-9)
-        .map(|(_, quantity)| quantity.max(0.0))
-        .sum()
+        .fold((0.0, 0.0), |(quantity, notional), level| {
+            (quantity + level.quantity, notional + level.notional_usdt)
+        })
 }
 
 fn wall_matches(previous: &WallCandidateV2, current: &WallCandidateV2) -> bool {
@@ -1175,6 +1465,193 @@ mod tests {
     }
 
     #[test]
+    fn residual_tracking_is_bounded_and_sequence_gap_removes_near_book_evidence() {
+        let mut engine = LiquidityWallV2Engine::new(LiquidityWallV2EnginePolicy::test_policy());
+        engine.observe_depth(ask_wall_frame(1_000, 1, 100.0, 2_000.0));
+        engine.observe_depth(ask_wall_frame(1_100, 2, 100.0, 500.0));
+        engine.observe_depth(ask_wall_frame(301_000, 3, 100.0, 500.0));
+        engine.observe_depth(ask_wall_frame(602_000, 4, 100.0, 500.0));
+        assert!(engine.snapshot(602_000).walls.is_empty());
+        let mut gap = frame(603_000, 5);
+        gap.depth_sequence_continuous = false;
+        engine.observe_depth(gap);
+        let api = serde_json::to_value(
+            engine
+                .snapshot(603_000)
+                .to_api_snapshot("BTCUSDT", "test", "test", false, 603_000),
+        )
+        .unwrap();
+        assert!(api["near_book"].is_null());
+    }
+
+    #[test]
+    fn subthreshold_wall_keeps_physical_presence_and_tracks_later_changes() {
+        let mut engine = LiquidityWallV2Engine::new(LiquidityWallV2EnginePolicy::test_policy());
+        engine.observe_depth(ask_wall_frame(1_000, 1, 100.0, 2_000.0));
+        let id = engine.snapshot(1_000).walls[0].wall_id.clone();
+        engine.observe_depth(ask_wall_frame(1_100, 2, 100.0, 500.0));
+        let residual = engine.snapshot(1_100).walls[0].clone();
+        assert_eq!(residual.wall_id, id);
+        assert_ne!(residual.state, WallLifecycleStateV2::Withdrawn);
+        assert_eq!(residual.current_quantity, 500.0);
+        assert_eq!(residual.disappeared_count, 0);
+        let presence = residual.book_presence.as_ref().unwrap();
+        assert!(presence.visible);
+        assert!(!presence.qualified_as_wall);
+        engine.observe_depth(ask_wall_frame(1_400, 3, 100.0, 300.0));
+        let reduced = engine.snapshot(1_400).walls[0].clone();
+        assert_eq!(reduced.current_quantity, 300.0);
+        assert_eq!(reduced.last_depth_update_id, 3);
+        engine.observe_depth(ask_wall_frame(1_700, 4, 100.0, 400.0));
+        let refilled = engine.snapshot(1_700).walls[0].clone();
+        assert_eq!(refilled.current_quantity, 400.0);
+        assert_eq!(refilled.added_quantity, 100.0);
+        assert_eq!(refilled.estimated_cancelled_quantity, 1_700.0);
+        assert!(!refilled.confirms_liquidity_for_downstream());
+        engine.observe_depth(ask_wall_frame(2_000, 5, 100.0, 0.0));
+        let gone = engine.snapshot(2_000).walls[0].clone();
+        assert_eq!(gone.current_quantity, 0.0);
+        assert_eq!(gone.state, WallLifecycleStateV2::Withdrawn);
+        assert_eq!(gone.disappeared_count, 1);
+    }
+
+    #[test]
+    fn multi_price_residual_removal_is_unresolved_not_a_guessed_cancel() {
+        let mut engine = LiquidityWallV2Engine::new(LiquidityWallV2EnginePolicy::test_policy());
+        let two_levels = |at_ms, update_id, quantity| {
+            let mut input = ask_wall_frame(at_ms, update_id, 100.0, quantity);
+            input.asks[5].1 = quantity;
+            input
+        };
+        engine.observe_depth(two_levels(1_000, 1, 2_000.0));
+        let initial = engine.snapshot(1_000);
+        assert_eq!(initial.walls.len(), 1);
+        assert!(initial.walls[0].outer_price > initial.walls[0].inner_price);
+        engine.observe_trade(ExecutionEvidenceV1 {
+            aggregate_trade_id: 42,
+            first_trade_id: Some(1001),
+            last_trade_id: Some(1200),
+            price: initial.walls[0].outer_price,
+            quantity: 3_000.0,
+            trade_time_ms: 1_090,
+            is_buyer_maker: false,
+        });
+        engine.observe_depth(two_levels(1_100, 2, 500.0));
+        engine.observe_depth(two_levels(1_400, 3, 500.0));
+        let residual = engine.snapshot(1_400);
+        let wall = &residual.walls[0];
+        assert_eq!(wall.current_quantity, 1_000.0);
+        assert!(wall.book_presence.as_ref().unwrap().visible);
+        assert!(!wall.book_presence.as_ref().unwrap().qualified_as_wall);
+        assert_eq!(wall.estimated_cancelled_quantity, 0.0);
+        assert_eq!(wall.matched_trade_quantity, 0.0);
+        assert_eq!(residual.pending_attributions, 0);
+        assert_eq!(wall.interpretation, WallInterpretationV2::Unresolved);
+        assert!(!wall.confirms_liquidity_for_downstream());
+        // Requalification cannot retroactively certify ambiguous attribution.
+        engine.observe_depth(two_levels(1_500, 4, 2_000.0));
+        let restored = engine.snapshot(1_500);
+        assert_eq!(restored.walls[0].current_quantity, 4_000.0);
+        assert_eq!(
+            restored.walls[0].interpretation,
+            WallInterpretationV2::Unresolved
+        );
+    }
+
+    #[test]
+    fn v3_admission_keeps_large_local_level_without_changing_legacy_expert_walls() {
+        let mut engine = LiquidityWallV2Engine::new(LiquidityWallV2EnginePolicy::test_policy());
+        let mut input = frame(1_000, 1);
+        input.bids.push((50.0, 1_000_000.0));
+        engine.observe_depth(input);
+        let snapshot = engine.snapshot(1_000);
+        assert!(
+            snapshot.walls.is_empty(),
+            "legacy expert channel must not change"
+        );
+        let api =
+            serde_json::to_value(snapshot.to_api_snapshot("BTCUSDT", "test", "test", false, 1_000))
+                .unwrap();
+        let candidates = &api["near_book"]["candidate_admission"];
+        assert_eq!(
+            candidates["policy_version"],
+            "absolute_or_local_with_adjacent_bands.v3"
+        );
+        assert_eq!(candidates["bid"]["total_single_levels"], 1);
+        assert_eq!(candidates["peer_statistics"]["local_peer_levels"], 50);
+        assert_eq!(candidates["peer_statistics"]["minimum_peer_levels"], 20);
+        assert_eq!(
+            candidates["peer_statistics"]["method"],
+            "nearest_price_excluding_self_linear_median.v1"
+        );
+        assert_eq!(candidates["bid"]["single_levels"][0]["quantity"], 2_000.0);
+        assert!(
+            candidates["bid"]["single_levels"][0]["side_notional_share"]
+                .as_f64()
+                .unwrap()
+                < 0.01
+        );
+        assert_eq!(api["near_book"]["observed_at_ms"], 1_000);
+        let later = serde_json::to_value(
+            engine
+                .snapshot(1_500)
+                .to_api_snapshot("BTCUSDT", "test", "test", false, 1_500),
+        )
+        .unwrap();
+        assert_eq!(
+            later["near_book"], api["near_book"],
+            "polling must not restamp evidence"
+        );
+        engine.reset_after_reconnect(1_600);
+        assert!(engine.snapshot(1_600).near_book.is_none());
+    }
+
+    #[test]
+    fn near_book_retains_large_local_orders_even_when_global_wall_gate_rejects_them() {
+        let mut engine = LiquidityWallV2Engine::new(LiquidityWallV2EnginePolicy::test_policy());
+        let mut input = frame(1_000, 1);
+        // The local 200k order is under one percent of this deep side.
+        input.bids.push((50.0, 1_000_000.0));
+        engine.observe_depth(input);
+        let snapshot = engine.snapshot(1_000);
+        assert!(snapshot.walls.is_empty());
+        let api =
+            serde_json::to_value(snapshot.to_api_snapshot("BTCUSDT", "test", "test", false, 1_000))
+                .unwrap();
+        assert_eq!(api["near_book"]["observed_at_ms"], 1_000);
+        assert_eq!(api["near_book"]["depth_update_id"], 1);
+        assert_eq!(
+            api["near_book"]["bid"]["largest_levels"][0]["quantity"],
+            2_000.0
+        );
+        assert_eq!(
+            api["near_book"]["bid"]["largest_levels"]
+                .as_array()
+                .unwrap()
+                .len(),
+            8
+        );
+        assert_eq!(api["near_book"]["bid"]["bands"][4]["level_count"], 30);
+        // A distant delta is an observed extent, not proof of a complete book.
+        assert!(api["near_book"]["ask"]["bands"][4]["coverage_complete"].is_null());
+        assert!(api["near_book"]["bid"]["bands"][4]["coverage_complete"].is_null());
+        assert!(
+            api["near_book"]["bid"]["bands"][2]["notional_usdt"]
+                .as_f64()
+                .unwrap()
+                > 199_000.0
+        );
+        // Polling must not refresh the evidence timestamp.
+        let old = serde_json::to_value(
+            engine
+                .snapshot(9_000)
+                .to_api_snapshot("BTCUSDT", "test", "test", false, 9_000),
+        )
+        .unwrap();
+        assert_eq!(old["near_book"]["observed_at_ms"], 1_000);
+    }
+
+    #[test]
     fn coverage_only_matches_full_snapshot_before_after_and_between_updates() {
         let mut engine = LiquidityWallV2Engine::new(LiquidityWallV2EnginePolicy::test_policy());
         for at_ms in [0, 1_000, 1_100, 2_000] {
@@ -1231,6 +1708,29 @@ mod tests {
     }
 
     #[test]
+    fn disappeared_early_candidate_leaves_active_state_and_can_reappear() {
+        let mut engine = LiquidityWallV2Engine::new(LiquidityWallV2EnginePolicy::test_policy());
+        engine.observe_depth(ask_wall_frame(1_000, 1, 100.0, 2_000.0));
+        let first = engine.snapshot(1_000).walls[0].clone();
+        assert_eq!(first.state, WallLifecycleStateV2::Forming);
+        engine.observe_depth(ask_wall_frame(1_100, 2, 100.0, 0.0));
+        let removed = engine.snapshot(1_100).walls[0].clone();
+        assert_eq!(removed.wall_id, first.wall_id);
+        assert_eq!(removed.state, WallLifecycleStateV2::Withdrawn);
+        assert!(removed.attribution_pending);
+        engine.observe_depth(ask_wall_frame(1_400, 3, 100.0, 0.0));
+        assert_eq!(
+            engine.snapshot(1_400).walls[0].state,
+            WallLifecycleStateV2::Withdrawn
+        );
+        engine.observe_depth(ask_wall_frame(1_500, 4, 100.0, 2_000.0));
+        let reappeared = engine.snapshot(1_500).walls[0].clone();
+        assert_eq!(reappeared.wall_id, first.wall_id);
+        assert_eq!(reappeared.state, WallLifecycleStateV2::Forming);
+        assert_eq!(reappeared.reappeared_count, 1);
+    }
+
+    #[test]
     fn strict_live_attribution_waits_for_trade_progress_instead_of_inventing_cancels() {
         let mut engine = LiquidityWallV2Engine::new(LiquidityWallV2EnginePolicy::test_policy());
         engine.require_trade_progress();
@@ -1278,6 +1778,74 @@ mod tests {
         engine.observe_depth_at(frame(1_000, 1), 1_000);
         engine.observe_depth_at(frame(31_000, 2), 31_000);
         assert!(!engine.snapshot(31_000).warmed_up);
+    }
+
+    #[test]
+    fn continuous_short_receipt_gap_recovers_without_new_full_warmup() {
+        let mut policy = LiquidityWallV2EnginePolicy::test_policy();
+        policy.warmup_ms = 1_000;
+        policy.freshness_state_retention_ms = 3_000;
+        let mut engine = LiquidityWallV2Engine::new(policy);
+        engine.observe_depth_at(frame(1_000, 1), 1_000);
+        engine.observe_depth_at(frame(2_000, 2), 2_000);
+        assert!(engine.snapshot(2_000).warmed_up);
+        assert!(
+            !engine.snapshot(3_001).warmed_up,
+            "stale interval stays closed"
+        );
+        engine.observe_depth_at(frame(3_200, 3), 3_200);
+        assert!(
+            engine.snapshot(3_200).warmed_up,
+            "continuous fresh recovery within retention"
+        );
+    }
+
+    #[test]
+    fn receipt_pause_retention_expires_without_intermediate_stale_frames() {
+        for (recovery, ready) in [(6_000, true), (6_001, false), (9_000, false)] {
+            let mut policy = LiquidityWallV2EnginePolicy::test_policy();
+            policy.warmup_ms = 1_000;
+            let mut engine = LiquidityWallV2Engine::new(policy);
+            engine.observe_depth_at(frame(1_000, 1), 1_000);
+            engine.observe_depth_at(frame(2_000, 2), 2_000);
+            // Fresh through 3000; first stale instant 3001; retention 3000.
+            engine.observe_depth_at(frame(recovery, 3), recovery);
+            assert_eq!(engine.snapshot(recovery).warmed_up, ready, "{recovery}");
+        }
+    }
+
+    #[test]
+    fn recovery_does_not_erase_an_older_stale_interval() {
+        let mut policy = LiquidityWallV2EnginePolicy::test_policy();
+        policy.warmup_ms = 1_000;
+        let mut engine = LiquidityWallV2Engine::new(policy);
+        engine.observe_depth_at(frame(0, 1), 0);
+        engine.observe_depth_at(frame(1_000, 2), 1_000);
+        let mut stale = frame(1_100, 3);
+        stale.book_ticker_age_ms = 1_100;
+        engine.observe_depth_at(stale, 1_100);
+        engine.observe_depth_at(frame(4_100, 4), 4_100);
+        assert!(!engine.snapshot(4_100).warmed_up);
+        engine.observe_depth_at(frame(5_100, 5), 5_100);
+        assert!(engine.snapshot(5_100).warmed_up);
+    }
+
+    #[test]
+    fn paused_backlog_and_clock_regression_are_not_fresh_recovery() {
+        for regression in [false, true] {
+            let mut policy = LiquidityWallV2EnginePolicy::test_policy();
+            policy.warmup_ms = 1_000;
+            let mut engine = LiquidityWallV2Engine::new(policy);
+            engine.observe_depth_at(frame(1_000, 1), 1_000);
+            engine.observe_depth_at(frame(2_000, 2), 2_000);
+            if regression {
+                engine.observe_depth_at(frame(1_999, 3), 2_100);
+                assert!(!engine.snapshot(2_100).warmed_up);
+            } else {
+                engine.observe_depth_at(frame(2_100, 3), 3_200);
+                assert!(!engine.snapshot(3_200).warmed_up);
+            }
+        }
     }
 
     fn ask_wall_frame(
@@ -1471,13 +2039,13 @@ mod tests {
             engine.observe_depth_at(stale, at_ms);
             update_id += 1;
         }
-        let mut still_stale = frame(4_099, update_id);
+        let mut still_stale = frame(4_098, update_id);
         still_stale.book_ticker_age_ms = 1_194;
-        engine.observe_depth_at(still_stale, 4_099);
-        assert!(!engine.snapshot(4_099).warmed_up);
+        engine.observe_depth_at(still_stale, 4_098);
+        assert!(!engine.snapshot(4_098).warmed_up);
 
-        engine.observe_depth_at(frame(4_100, update_id + 1), 4_100);
-        assert!(engine.snapshot(4_100).warmed_up);
+        engine.observe_depth_at(frame(4_099, update_id + 1), 4_099);
+        assert!(engine.snapshot(4_099).warmed_up);
     }
 
     #[test]

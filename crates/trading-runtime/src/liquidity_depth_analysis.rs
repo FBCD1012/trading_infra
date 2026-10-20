@@ -25,6 +25,9 @@ use trading_infra::{
 };
 
 pub(crate) struct DepthAnalysisInput {
+    /// Only present when ID and both clocks match the actual applied book.
+    pub aggregate_depth_event_at_ms: Option<i64>,
+    pub snapshot_depth_coverage: Option<trading_core::range_depth::SnapshotDepthCoverageV1>,
     pub metadata: DepthDeltaTapeMetadata,
     pub since: DateTime<Utc>,
     pub old_bids: Arc<[OrderBookLevel]>,
@@ -33,6 +36,7 @@ pub(crate) struct DepthAnalysisInput {
     pub asks: Arc<[OrderBookLevel]>,
     pub book_ticker: Option<BookTickerEvent>,
     pub trade_stream_healthy: bool,
+    pub trade_transport: Option<trading_core::liquidity_service::AggTradeTransportV1>,
     pub consumed_trade_through_ms: Option<i64>,
     pub receipt_interval_complete: bool,
     pub execution_since_ms: Option<i64>,
@@ -219,7 +223,7 @@ impl DepthAnalysisState {
             if let Some(through) = self.delta.coverage.through_ms() {
                 engine.certify_trade_progress(through);
             }
-            engine.observe_depth_at(
+            engine.observe_depth_with_coverage_at(
                 WallDepthFrameV2 {
                     observed_at_ms: received_ms,
                     update_id: input.metadata.final_update_id,
@@ -245,6 +249,8 @@ impl DepthAnalysisState {
                     agg_trade_stream_healthy: input.trade_stream_healthy,
                 },
                 now_ms,
+                input.aggregate_depth_event_at_ms,
+                input.snapshot_depth_coverage,
             );
         }
         drop(wall_stage);
@@ -313,7 +319,7 @@ impl DepthAnalysisState {
         });
         drop(context_stage);
         let snapshot_stage = DiagnosticStage::start("depth.snapshot", None);
-        let next = compute_wall_v2_snapshot(
+        let mut next = compute_wall_v2_snapshot(
             &self.observers,
             &self.state,
             &symbol,
@@ -322,6 +328,19 @@ impl DepthAnalysisState {
             snapshot_ms,
             None,
         );
+        // Bind the producer's as-of ingestion receipt to this ordered worker's
+        // actually applied trade, never to an independently polled v1 snapshot.
+        next.trade_input = input.trade_transport.clone().map(|transport| {
+            trading_core::liquidity_wall_v2::WallTradeInputV1 {
+                schema_version: "wall_trade_input.v1".into(),
+                applied_trade_id: self
+                    .state
+                    .trade_buffer
+                    .last()
+                    .and_then(|t| t.aggregate_trade_id),
+                transport,
+            }
+        });
         drop(snapshot_stage);
         let publication_stage = DiagnosticStage::start("depth.publication_enqueue", None);
         let derivation = self
@@ -359,28 +378,85 @@ impl DepthAnalysisState {
         }
         self.tick(generation);
     }
-    pub fn finish(mut self) {
-        if let Err(error) = self.delta_compute.close_and_join() {
-            tracing::warn!("delta compute pool shutdown failed: {error:#}");
-        }
-        if let Some(generation) = self.delta.last_generation.clone() {
-            self.commit_ready_delta_results(&generation);
-        }
-        if let Err(error) = self.publisher.shutdown() {
-            tracing::warn!("Wall publication shutdown failed: {error:#}");
-        }
-        if let Err(error) = self.depth_recorder.shutdown() {
-            tracing::warn!("depth recorder shutdown failed: {error:#}");
-        }
+    #[cfg(test)]
+    pub fn finish(self) {
+        // Legacy unit fixtures deliberately retain recorder clones; production
+        // uses finish_checked and sends its result to LiquidityRuntime.
+        let _ = self.finish_checked();
+    }
+
+    pub fn finish_checked(mut self) -> anyhow::Result<()> {
+        let started = std::time::Instant::now();
+        let mut clean =
+            shutdown_stage("delta_compute", || self.delta_compute.close_and_join()).is_ok();
+        clean &= shutdown_stage("delta_commit", || {
+            if let Some(generation) = self.delta.last_generation.clone() {
+                self.commit_ready_delta_results(&generation);
+            }
+            Ok(())
+        })
+        .is_ok();
+        clean &= shutdown_stage("wall_publication", || self.publisher.shutdown()).is_ok();
+        clean &= shutdown_stage("depth_recorder", || self.depth_recorder.shutdown()).is_ok();
         if let Some(recorder) = self.wall_recorder {
             match Arc::try_unwrap(recorder) {
                 Ok(recorder) => {
-                    if let Err(error) = recorder.shutdown() {
-                        tracing::warn!("Wall recorder shutdown failed: {error:#}");
+                    match shutdown_stage("wall_checkpoint", || recorder.shutdown_checkpoint()) {
+                        Ok(stats) => {
+                            clean &= stats.last_error.is_none();
+                            tracing::info!(
+                                module = "liquidity-shutdown", event_code = "wall.checkpoint.saved",
+                                topology_rows = stats.topology_rows_checkpointed,
+                                lifecycle_rows = stats.lifecycle_rows_checkpointed,
+                                last_write_error = ?stats.last_error,
+                                "Durable staging retained; archive publication deferred to startup recovery"
+                            );
+                        }
+                        Err(_) => clean = false,
                     }
                 }
-                Err(_) => tracing::error!("Wall recorder still shared after publication drain"),
+                Err(_) => {
+                    clean = false;
+                    tracing::error!("Wall recorder still shared after publication drain");
+                }
             }
         }
+        tracing::info!(
+            module = "liquidity-shutdown",
+            event_code = "shutdown.analysis.completed",
+            elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
+            clean,
+            "Ordered analysis shutdown finished"
+        );
+        anyhow::ensure!(
+            clean,
+            "liquidity analysis checkpoint failed; inspect shutdown stage trace"
+        );
+        Ok(())
     }
+}
+
+fn shutdown_stage<T>(stage: &str, action: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    let started = std::time::Instant::now();
+    tracing::info!(
+        module = "liquidity-shutdown",
+        event_code = "shutdown.stage.started",
+        stage,
+        "Shutdown stage started"
+    );
+    let result = action();
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    match &result {
+        Ok(_) => tracing::info!(
+            module = "liquidity-shutdown",
+            event_code = "shutdown.stage.completed",
+            stage,
+            elapsed_ms,
+            "Shutdown stage completed"
+        ),
+        Err(error) => {
+            tracing::error!(module = "liquidity-shutdown", event_code = "shutdown.stage.failed", stage, elapsed_ms, error = %format!("{error:#}"), "Shutdown stage failed; inspect retained staging")
+        }
+    }
+    result
 }

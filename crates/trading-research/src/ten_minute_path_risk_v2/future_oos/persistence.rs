@@ -5,7 +5,7 @@ use std::{
     path::Path,
 };
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use trading_core::path_risk_v2_features::{PathRiskV2ObservationFeaturesV1, PathRiskV2PhaseV1};
 use trading_infra::storage::csv::parse_line;
 

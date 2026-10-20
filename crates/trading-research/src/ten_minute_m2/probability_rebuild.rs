@@ -11,19 +11,19 @@ mod training;
 mod validation;
 
 pub use persistence::persist_probability_rebuild_report_atomic;
-pub use pipeline::{ProbabilityRebuildRunOutput, run_probability_rebuild};
+pub use pipeline::{run_probability_rebuild, ProbabilityRebuildRunOutput};
 pub use report::{
-    PROBABILITY_REBUILD_REPORT_SCHEMA_VERSION, ProbabilityRebuildGateDecision,
+    evaluate_probability_rebuild_gates, ProbabilityRebuildGateDecision,
     ProbabilityRebuildGateEvidence, ProbabilityRebuildGateThresholds,
-    ProbabilityRebuildRunReportV1, evaluate_probability_rebuild_gates,
+    ProbabilityRebuildRunReportV1, PROBABILITY_REBUILD_REPORT_SCHEMA_VERSION,
 };
 pub use training::{
-    ProbabilityRebuildPhaseFit, ProbabilityRebuildTrainingConfig, fit_rebuilt_phase_probability,
+    fit_rebuilt_phase_probability, ProbabilityRebuildPhaseFit, ProbabilityRebuildTrainingConfig,
 };
 pub use validation::{
-    ProbabilityRebuildCalibrationChoice, ProbabilityRebuildValidationConfig,
-    ProbabilityRebuildValidationFold, ProbabilityRebuildValidationOutput,
-    ProbabilityRebuildValidationReport, validate_rebuilt_phase_probability,
+    validate_rebuilt_phase_probability, ProbabilityRebuildCalibrationChoice,
+    ProbabilityRebuildValidationConfig, ProbabilityRebuildValidationFold,
+    ProbabilityRebuildValidationOutput, ProbabilityRebuildValidationReport,
 };
 
 pub const PROBABILITY_REBUILD_SCHEMA_VERSION: &str = "ten-minute-m2-m3-probability-rebuild.v1";

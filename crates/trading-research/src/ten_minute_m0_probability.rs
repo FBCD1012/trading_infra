@@ -1,21 +1,22 @@
 use std::{collections::BTreeSet, path::Path};
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use serde::{Deserialize, Serialize};
 pub use trading_core::ten_minute_m0_validation::M0ScoredEvent;
 use trading_core::{
-    logistic_training::{LogisticTrainingConfig as GamTrainingConfig, fit_weighted_logistic},
+    logistic_training::{fit_weighted_logistic, LogisticTrainingConfig as GamTrainingConfig},
     oos_kernel::sha256_hex,
     probability_metrics::binary_log_loss,
     ten_minute_context::TenMinutePricingContextV1,
     ten_minute_m0_model::{
-        FrozenM0Feature, FrozenM0ProbabilityModelV1, M0CandidateFamily, M0ModelFeature,
-        M0ModelKind, M0ProbabilityInput, M0TrainingSummary, encode_m0_feature_specs,
-        predict_m0_probability, validate_m0_model,
+        encode_m0_feature_specs, predict_m0_probability, validate_m0_model, FrozenM0Feature,
+        FrozenM0ProbabilityModelV1, M0CandidateFamily, M0ModelFeature, M0ModelKind,
+        M0ProbabilityInput, M0TrainingSummary,
     },
     ten_minute_m0_probability::{
-        M0FeatureValue, M0InternalFeature, M0InternalInput, M0Lead5mFeature, M0Lead5mInput,
-        M0PolyFeature, M0PolyInput, PolyEligibility, build_m0_internal_input, build_m0_poly_input,
+        build_m0_internal_input, build_m0_poly_input, M0FeatureValue, M0InternalFeature,
+        M0InternalInput, M0Lead5mFeature, M0Lead5mInput, M0PolyFeature, M0PolyInput,
+        PolyEligibility,
     },
 };
 pub use trading_infra::ten_minute_m0_artifact::load_m0_model;

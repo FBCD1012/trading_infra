@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::features::{
-    CandidateFeature, CandidateObservation, FrozenFeatureBins, build_distribution_profile,
+    build_distribution_profile, CandidateFeature, CandidateObservation, FrozenFeatureBins,
 };
 
 const PSI_EPSILON: f64 = 1e-6;
@@ -156,12 +156,12 @@ mod tests {
 
     use crate::ten_minute_candidates::{
         drift::{
-            DriftStatus, DriftWindowSummary, build_drift_window_summary,
-            population_stability_index, update_drift_status,
+            build_drift_window_summary, population_stability_index, update_drift_status,
+            DriftStatus, DriftWindowSummary,
         },
         features::{
-            CandidateFeature, CandidateObservation, FeatureValue, FrozenFeatureBins,
-            NumericTertile, build_distribution_profile,
+            build_distribution_profile, CandidateFeature, CandidateObservation, FeatureValue,
+            FrozenFeatureBins, NumericTertile,
         },
     };
 

@@ -5,14 +5,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, ensure};
+use anyhow::{ensure, Context};
 use flate2::read::GzDecoder;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::{
-    PATH_RISK_FEATURE_NAMES, PathRiskDataset, PathRiskDatasetManifest, PathRiskDatasetRow,
-    PathRiskPathPoint, PathRiskPhase, PathRiskSourceProvenance,
+    PathRiskDataset, PathRiskDatasetManifest, PathRiskDatasetRow, PathRiskPathPoint, PathRiskPhase,
+    PathRiskSourceProvenance, PATH_RISK_FEATURE_NAMES,
 };
 
 pub const RECONSTRUCTED_PATH_PROTOCOL_VERSION: &str = "ten_minute_binance_vision_path_replay.v1";

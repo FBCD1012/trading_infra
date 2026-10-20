@@ -4,7 +4,7 @@ use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    PathRiskV2Phase, PathRiskV2Row, RemainingVolatilityScaleModel, predict_remaining_volatility_bps,
+    predict_remaining_volatility_bps, PathRiskV2Phase, PathRiskV2Row, RemainingVolatilityScaleModel,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

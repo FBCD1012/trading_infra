@@ -1,10 +1,11 @@
 use super::{
     analysis::{
-        BtcOptionsPortraitV1, NearSpotExpiryChainV1, NearSpotOptionQuoteV1, NearSpotStrikeRowV1,
-        OptionsStructureConclusionV1, OptionsStructureEvidenceV1, derive_current_options_structure,
+        derive_current_options_structure, BtcOptionsPortraitV1, NearSpotExpiryChainV1,
+        NearSpotOptionQuoteV1, NearSpotStrikeRowV1, OptionsStructureConclusionV1,
+        OptionsStructureEvidenceV1,
     },
     large_trades::BtcOptionLargeTradeWindowV1,
-    ten_minute::{OptionsStructureBiasV1, derive_ten_minute_options_structure},
+    ten_minute::{derive_ten_minute_options_structure, OptionsStructureBiasV1},
 };
 use chrono::{DateTime, FixedOffset};
 
